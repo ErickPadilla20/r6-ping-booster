@@ -1,0 +1,137 @@
+# R6 Ping Booster
+
+Optimizador de red para **Rainbow Six Siege** en Windows 10/11. Tiene interfaz gráfica, no hay que instalar nada y **todos los cambios se pueden revertir** con un clic.
+
+Mide tu conexión, te dice dónde está el problema (Wi-Fi, router, proveedor o servidor), aplica los ajustes de red de Windows que más se recomiendan para juegos competitivos y te ayuda a fijar el servidor de R6 con menos ping.
+
+> Proyecto independiente, sin relación con Ubisoft. No modifica ni inyecta nada en el juego. El único archivo del juego que toca es `GameSettings.ini`, y solo para cambiar la opción de servidor, que el propio juego permite editar.
+
+---
+
+## Descarga y uso rápido
+
+1. Pulsa **Code → Download ZIP** en esta página y descomprime la carpeta completa.
+2. Doble clic en **`Iniciar R6 Ping Booster.bat`** y acepta el permiso de administrador.
+3. Sigue las pestañas en orden:
+   1. **Diagnóstico**: "Probar mi conexión" y "Medir velocidad de DNS".
+   2. **Optimizar**: deja marcadas las recomendadas y pulsa "APLICAR SELECCIONADAS".
+   3. **Servidor de R6**: con el juego cerrado, pulsa "MEDIR PING A CADA REGIÓN" y guarda la más baja.
+4. Reinicia la PC y revisa tu ping en el marcador de la partida.
+
+Si Windows muestra *"Windows protegió su PC"*, haz clic en **Más información → Ejecutar de todas formas**. Sale porque el script no está firmado digitalmente. El código completo está en `R6PingBooster.ps1` para que puedas revisarlo.
+
+---
+
+## Cómo funciona
+
+### Arquitectura
+
+| Archivo | Qué hace |
+|---|---|
+| `R6PingBooster.ps1` | Toda la app: lógica e interfaz. Es un script de PowerShell 5.1 (ya viene en Windows) que dibuja la ventana con Windows Forms. |
+| `Iniciar R6 Ping Booster.bat` | Lanzador. Ejecuta el script con `ExecutionPolicy Bypass` para que no tengas que cambiar la configuración de PowerShell. |
+| `LEEME.txt` | Instrucciones cortas para quien descargue la carpeta. |
+
+Al abrirse, el script revisa si tiene permisos de administrador. Si no los tiene, se vuelve a abrir pidiéndolos (UAC), porque casi todos los ajustes de red viven en `HKLM` y en `netsh`.
+
+### Sistema de respaldo
+
+Antes de tocar cualquier valor, la app guarda el **valor original** en:
+
+```
+%LOCALAPPDATA%\R6PingBooster\respaldo.json
+```
+
+- Solo guarda el original la **primera vez**. Si aplicas las optimizaciones varias veces, el respaldo sigue teniendo tu configuración de antes de usar la app.
+- Si un valor de registro no existía, lo anota así, y al restaurar lo **borra** en vez de dejarlo con otro valor.
+- El botón **"Restaurar todo como estaba"** recorre el respaldo y regresa cada cosa: registro, DNS por adaptador, plan de energía y opciones de la tarjeta de red.
+- Todo lo que hace la app queda escrito en `registro.log`, en la misma carpeta.
+
+---
+
+## Pestañas
+
+### 1. Diagnóstico
+
+**Probar mi conexión** manda 20 pings a cada destino:
+
+- **Tu router** (la puerta de enlace): mide la latencia de tu red local.
+- **Cloudflare, Google y Quad9**: miden tu latencia hacia internet.
+
+Para cada uno calcula el promedio, el mínimo, el máximo, el **jitter** (cuánto varía el ping de un paquete a otro) y la **pérdida de paquetes**. Con esos datos da un veredicto en español:
+
+| Si detecta… | Te dice… |
+|---|---|
+| Conexión por Wi-Fi | Que el cable Ethernet es el cambio que más ayuda. |
+| Más de 5 ms o jitter alto hacia el router | Que el problema está en tu red local (Wi-Fi, cable o router). |
+| Pérdida de paquetes | Que reinicies el router y revises el cable o llames a tu proveedor. |
+| Jitter alto hacia internet | Que algo o alguien está usando tu internet. |
+| Latencia alta hacia internet | Que puede ser tu proveedor o la distancia, y que elijas un servidor más cercano. |
+
+**Medir velocidad de DNS** resuelve varios dominios (ubisoft.com, ubi.com, discord.com…) contra tu DNS actual, Cloudflare, Google, Quad9 y OpenDNS, y recuerda el más rápido para usarlo en la pestaña 2.
+
+**Monitor de ping en vivo**: hace un ping por segundo sin congelar la ventana (usa `SendPingAsync`) y dibuja una gráfica de los últimos 60 segundos. Los paquetes perdidos aparecen como barras rojas. Puedes dejarlo abierto mientras juegas.
+
+### 2. Optimizar
+
+Cada casilla aplica un grupo de cambios. Las marcadas por defecto son las recomendadas.
+
+| Optimización | Qué cambia exactamente | Para qué |
+|---|---|---|
+| Desactivar algoritmo de Nagle | `TcpAckFrequency=1`, `TCPNoDelay=1` y `TcpDelAckTicks=0` en `HKLM\SYSTEM\...\Tcpip\Parameters\Interfaces\{tu adaptador}` | Los paquetes se envían al momento en vez de esperar a juntarse. |
+| Quitar limitación de red | `NetworkThrottlingIndex=0xffffffff`, `SystemResponsiveness=10` en `...\Multimedia\SystemProfile` | Windows deja de frenar la red cuando reproduce audio o video. |
+| Prioridad a juegos | Perfil `Tasks\Games` del MMCSS: `GPU Priority=8`, `Priority=6`, `Scheduling Category=High`, `SFIO Priority=High` | Más prioridad de CPU, GPU y disco para juegos. |
+| Ajustes TCP óptimos | `netsh int tcp set global autotuninglevel=normal` y `rss=enabled` | Corrige ajustes TCP dañados por otros "optimizadores". |
+| DNS más rápido | `Set-DnsClientServerAddress` en tus adaptadores activos | Conexiones y logins más rápidos. Si tu DNS actual ya es el más rápido, no lo cambia. |
+| Limpiar caché DNS | `ipconfig /flushdns` | Borra direcciones viejas o incorrectas. |
+| Alto rendimiento | `powercfg /setactive` con el plan Alto rendimiento (lo crea si tu equipo no lo tiene) | La CPU y la red no bajan su velocidad para ahorrar energía. |
+| Bloquear P2P de Windows Update | `DODownloadMode=0` (Optimización de distribución) | Tu PC deja de subir actualizaciones a otras computadoras usando tu internet. |
+| Modo Juego | `AutoGameModeEnabled=1`, `GameDVR_Enabled=0`, `AppCaptureEnabled=0` | Activa el Modo Juego y apaga la grabación en segundo plano de la Game Bar. |
+| Prioridad alta para R6 *(opcional)* | `Image File Execution Options\RainbowSix.exe\PerfOptions\CpuPriorityClass=3` (también para `RainbowSix_Vulkan.exe`) | Windows abre el juego siempre con prioridad alta de CPU. |
+| Tarjeta de red sin ahorro | Apaga "Permitir que el equipo apague este dispositivo", **Energy Efficient Ethernet** (`*EEE`) y **moderación de interrupciones** (`*InterruptModeration`) | La tarjeta de red no se duerme ni junta paquetes. Mientras se aplica, la red se reconecta unos segundos. |
+
+**Herramientas rápidas:**
+
+- **Cerrar apps que usan internet**: busca OneDrive, Dropbox, Google Drive, MEGA, clientes de torrents y gestores de descargas, te dice cuáles están abiertas y las cierra si aceptas.
+- **Subir prioridad de R6 (abierto)**: pone el proceso del juego en prioridad alta mientras está abierto. Si el anticheat no lo deja, te sugiere la opción permanente.
+- **Flush DNS + Winsock reset**: corre `ipconfig /flushdns` y `netsh winsock reset`, que es la solución clásica para la pérdida de paquetes causada por una red dañada. Primero revisa que el juego esté cerrado y al final te ofrece reiniciar.
+
+### 3. Servidor de R6
+
+R6 guarda el servidor (data center) preferido en la línea `DataCenterHint` de:
+
+```
+Documentos\My Games\Rainbow Six - Siege\<tu ID>\GameSettings.ini
+```
+
+La app:
+
+1. **Encuentra tus perfiles** (también si tus Documentos están en OneDrive).
+2. **Lee la lista de regiones que el propio juego escribe** como comentarios encima de `DataCenterHint` (por ejemplo `GameLift-US-East-1` o `playfab/southcentralus`). Así siempre usa los nombres que trae tu versión del juego.
+3. **Mide el ping a cada región GameLift**: toma el tiempo de conexión TCP al servidor regional de Amazon Web Services (`gamelift.<región>.amazonaws.com`), con 4 intentos, y se queda con el más bajo. Es una buena aproximación al ping real hacia esa región.
+4. **Te propone guardar la región más rápida.** También puedes elegir una a mano o volver a `default` (automático).
+5. **Hace una copia** del archivo (`GameSettings.ini.respaldo`) la primera vez, y no te deja guardar con el juego abierto, porque Siege sobrescribe el archivo al cerrarse.
+
+Además tiene un botón para abrir la **página de estado de los servidores** de Ubisoft. Si dice "Degradado" o "Mantenimiento", el lag viene de Ubisoft y no de tu conexión.
+
+> Las regiones PlayFab (Azure) no se pueden medir con este método. Si tu archivo solo trae esas, prueba un par de regiones cercanas y compara el ping en el marcador del juego.
+
+### 4. Consejos
+
+Lista de lo que más baja el ping, en orden de impacto: cable Ethernet, servidor correcto, nadie más descargando, QoS/SQM en el router (contra el *bufferbloat*), reiniciar el router, quitar VPNs y cuándo el problema ya es del proveedor.
+
+---
+
+## Qué puede y qué no puede hacer
+
+Ningún programa puede acortar la distancia física entre tu casa y el servidor. Lo que sí hace esta app es quitar los retrasos que agregan **tu PC y tu red de casa**: Wi-Fi, ahorro de energía, apps en segundo plano, ajustes de Windows y el servidor equivocado. Ahí es donde normalmente están los picos de lag, la pérdida de paquetes y los enemigos que se teletransportan.
+
+## Requisitos
+
+- Windows 10 o 11
+- PowerShell 5.1 (ya viene instalado)
+- Permisos de administrador
+
+## Deshacer todo
+
+Pestaña 2 → **"Restaurar todo como estaba"** y reinicia la PC. Para el servidor de R6, usa "Volver a automático (default)" o renombra `GameSettings.ini.respaldo` a `GameSettings.ini`.

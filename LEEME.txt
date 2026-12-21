@@ -1,0 +1,36 @@
+﻿R6 PING BOOSTER
+===============
+
+CÓMO USARLO
+1. Descomprime la carpeta completa (no lo abras desde dentro del .zip).
+2. Doble clic en "Iniciar R6 Ping Booster.bat" y acepta el permiso de administrador.
+3. Pestaña 1: "Probar mi conexión" y "Medir velocidad de DNS".
+4. Pestaña 2: deja marcadas las recomendadas y presiona "APLICAR SELECCIONADAS".
+5. Pestaña 3: revisa el estado de los servidores, cierra el juego, presiona "MEDIR PING A CADA REGIÓN"
+   y guarda la que tenga menos ping. Luego revisa tu ping en el marcador de la partida.
+   Si empeora, usa "Volver a automático (default)".
+6. Reinicia la PC.
+
+Si Windows muestra "Windows protegió su PC", haz clic en "Más información" > "Ejecutar de todas formas"
+(sale porque el script no está firmado).
+
+DESHACER
+Botón "Restaurar todo como estaba" en la pestaña 2. Los valores originales se guardan en:
+%LOCALAPPDATA%\R6PingBooster\respaldo.json
+El registro de todo lo que hizo la app está en registro.log en la misma carpeta.
+
+QUÉ HACE CADA OPTIMIZACIÓN
+- Nagle: TcpAckFrequency=1, TCPNoDelay=1, TcpDelAckTicks=0 en tu adaptador activo.
+- Limitación de red: NetworkThrottlingIndex=ffffffff, SystemResponsiveness=10.
+- Prioridad de juegos: perfil "Games" del programador multimedia (MMCSS).
+- TCP: autotuninglevel=normal, RSS activado.
+- DNS: cambia al más rápido medido (Cloudflare, Google, Quad9 u OpenDNS).
+- Energía: plan Alto rendimiento.
+- Windows Update P2P: DODownloadMode=0.
+- Modo Juego activado, grabación de Game Bar desactivada.
+- Tarjeta de red: sin ahorro de energía, sin Energy Efficient Ethernet ni moderación de interrupciones.
+- (Opcional) Prioridad alta permanente para RainbowSix.exe.
+- Botón "Flush DNS + Winsock reset": ipconfig /flushdns y netsh winsock reset (igual que el video). Requiere reiniciar.
+
+Ninguna optimización toca archivos del juego excepto el servidor en GameSettings.ini (con copia de seguridad),
+que es una opción que el propio juego permite cambiar.
