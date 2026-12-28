@@ -225,7 +225,15 @@ La app lee las **capacidades** del monitor (modelo y códigos que acepta). Entie
 
 **Automático con R6:** eliges qué perfil poner al abrir el juego y qué hacer al cerrarlo: regresar como estaba o poner otro perfil, por ejemplo "Escritorio". Funciona con el modo juego automático de la pestaña 7.
 
-**Botones:** "Probar" lo pone y regresa al pulsar otra vez, "Aplicar ya" lo deja puesto, y "Qué poner en el menú de mi monitor" explica lo que solo se cambia con los botones del monitor (Black eQualizer, overdrive, baja latencia, HDR, FreeSync/G-Sync…).
+**Botones:**
+- **Ver en vivo:** mientras está activo, cada cambio se ve al instante en tu monitor. Al apagarlo regresa como estaba.
+- **Aplicar perfil:** deja puesto el perfil elegido.
+- **↺ Regresar a como estaba:** la primera vez que abres la pestaña, la app guarda una foto de tu monitor (todos los valores que acepta, la gamma y los Hz) en `monitor-original.json`. Este botón regresa todo a esa foto.
+- **Valores de fábrica:** le pide al monitor regresar todo su menú a como vino (código DDC/CI 0x04).
+- **Diagnóstico:** copia al portapapeles lo que responde tu monitor (capacidades, cada valor, gamma y Hz) para reportar fallas.
+- **Qué poner en el menú del monitor:** explica lo que solo se cambia con los botones del monitor (Black eQualizer, overdrive, baja latencia, HDR, FreeSync/G-Sync…).
+
+**Escalado de Windows:** con el escalado en 125 % o 150 %, toda la ventana se agranda parejo y ya no se enciman los textos.
 
 ## Pruebas automáticas
 
