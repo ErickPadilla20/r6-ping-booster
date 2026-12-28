@@ -478,6 +478,198 @@ function Measure-RegionPing([string]$region) {
 }
 
 # ==========================================================
+#  CONFIGURACIONES DE PROFESIONALES
+#  Fuente: prosettings.net (consultado el 27 dic 2026). $null = dato no publicado (no se toca).
+# ==========================================================
+$QualityMap = @{ 'Off'=0; 'Low'=0; 'Medium'=1; 'High'=2; 'Very High'=3; 'Ultra'=4 }
+$FilterMap  = @{ 'Linear'=0; 'Anisotropic 2x'=1; 'Anisotropic 4x'=2; 'Anisotropic 8x'=3; 'Anisotropic 16x'=4 }
+$AAMap      = @{ 'Off'=0; 'T-AA'=1 }
+$GfxNames = [ordered]@{
+    Texture='Calidad de texturas'; TextureFiltering='Filtrado de texturas'; Geometry='Calidad LOD'
+    Lighting='Calidad de sombreado'; Shadow='Calidad de sombras'; Reflection='Calidad de reflejos'
+    VFX='Calidad de efectos (VFX)'; AO='Oclusión ambiental'; LensEffects='Efectos de lente'
+    DOF='Profundidad de campo al apuntar'; AntiAliasing='Antialiasing'
+}
+# Magnificación del sitio web -> claves del GameSettings.ini
+$AdsKeys = [ordered]@{
+    '1x'   = @('ADSMouseSensitivity1x')
+    '2.5x' = @('ADSMouseSensitivity2xHalf')
+    '3.5x' = @('ADSMouseSensitivity3x', 'ADSMouseSensitivity4x')
+    '5x'   = @('ADSMouseSensitivity5x')
+    '12x'  = @('ADSMouseSensitivity12x')
+}
+
+$Pros = @(
+    [ordered]@{ Name='Spoit'; Team='Shopify Rebellion'; Updated='7 dic 2026'
+        DPI=1600; Hz=2000; Sens=60; Mult=0.001; WinSens=6
+        ADS=[ordered]@{ '1x'=35; '2.5x'=65; '3.5x'=75; '5x'=85; '12x'=90 }
+        Res='1920x1080'; Aspect='3:2'; FOV=89; Brightness=60; Reflex=1; RenderScaling=25
+        Gfx=[ordered]@{ Texture='Low'; TextureFiltering='Linear'; Geometry='Low'; Lighting='Low'; Shadow='Medium'; Reflection='Low'; VFX='Low'; AO='Off'; LensEffects='Off'; DOF='Off'; AntiAliasing='Off' } },
+    [ordered]@{ Name='Shaiiko'; Team='Team BDS'; Updated='dic 2026'
+        DPI=400; Hz=2000; Sens=12; Mult=0.02; WinSens=6
+        ADS=[ordered]@{ '1x'=35; '2.5x'=61 }
+        Res='1920x1080'; Aspect='4:3'; FOV=84; Brightness=51; Reflex=2; RenderScaling=25
+        Gfx=[ordered]@{ Texture='Low'; TextureFiltering='Linear'; Geometry='Low'; Lighting='Low'; Shadow='High'; Reflection='Low'; VFX='Low'; AO='Off'; LensEffects='Off'; DOF='Off'; AntiAliasing='Off' } },
+    [ordered]@{ Name='Beaulo'; Team='Retirado'; Updated='dic 2026'
+        DPI=800; Hz=2000; Sens=38; Mult=0.002; WinSens=6
+        ADS=[ordered]@{ '1x'=58; '2.5x'=100; '3.5x'=110; '5x'=105; '12x'=161 }
+        Res='2560x1440'; Aspect='4:3'; FOV=90; Brightness=60; Reflex=$null; RenderScaling=50
+        Gfx=[ordered]@{ Texture='Very High'; TextureFiltering='Linear'; Geometry='Low'; Lighting='Low'; Shadow='Low'; Reflection='Low'; VFX='Low'; DOF='Off'; AntiAliasing='Off' } },
+    [ordered]@{ Name='Pengu'; Team='Creador de contenido'; Updated='9 oct 2026'
+        DPI=1600; Hz=1000; Sens=2; Mult=0.02; WinSens=6
+        ADS=[ordered]@{ '1x'=58; '2.5x'=102; '3.5x'=103 }
+        Res='1920x1080'; Aspect='16:10'; FOV=85; Brightness=$null; Reflex=$null; RenderScaling=$null
+        Gfx=[ordered]@{ Texture='Medium'; TextureFiltering='Anisotropic 8x'; Geometry='Medium'; Lighting='Medium'; Shadow='Medium'; Reflection='Medium'; DOF='Off'; AntiAliasing='T-AA' } },
+    [ordered]@{ Name='Bullet1'; Team='Dplus KIA'; Updated='2 dic 2026'
+        DPI=400; Hz=1000; Sens=10; Mult=0.02; WinSens=6
+        ADS=[ordered]@{ '1x'=31; '2.5x'=55; '3.5x'=55; '5x'=55; '12x'=55 }
+        Res='1920x1080'; Aspect='4:3'; FOV=84; Brightness=50; Reflex=$null; RenderScaling=$null
+        Gfx=[ordered]@{} }
+)
+
+function Format-Inv([string]$fmt, $v) { return [string]::Format([Globalization.CultureInfo]::InvariantCulture, $fmt, $v) }
+
+# Misma sensibilidad real (cm/360) con otro DPI: ajusta slider y, si hace falta, el multiplicador.
+function Convert-Sens([double]$sens, [double]$mult, [int]$proDpi, [int]$myDpi) {
+    $eff = $sens * $mult * $proDpi
+    $cands = @($mult, 0.002, 0.0025, 0.005, 0.01, 0.02, 0.001) | Select-Object -Unique
+    $best = $null
+    foreach ($m in $cands) {
+        $s = [math]::Round($eff / ($m * $myDpi))
+        if ($s -lt 1 -or $s -gt 100) { continue }
+        $err = [math]::Abs($s * $m * $myDpi - $eff) / $eff
+        if ($err -le 0.015) { return [pscustomobject]@{ Sens=[int]$s; Mult=$m; Err=$err } }
+        if ($null -eq $best -or $err -lt $best.Err) { $best = [pscustomobject]@{ Sens=[int]$s; Mult=$m; Err=$err } }
+    }
+    if ($best) { return $best }
+    return [pscustomobject]@{ Sens=[int]$sens; Mult=$mult; Err=1 }
+}
+
+# Cambia claves existentes del .ini (no inventa claves nuevas). Section '*' = cualquier sección.
+function Set-IniKeys([string]$ini, $changes) {
+    $bytes = [IO.File]::ReadAllBytes($ini)
+    $enc = New-Object System.Text.UTF8Encoding($false)
+    if ($bytes.Length -ge 2 -and $bytes[0] -eq 0xFF -and $bytes[1] -eq 0xFE) { $enc = [System.Text.Encoding]::Unicode }
+    elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 0xEF -and $bytes[1] -eq 0xBB -and $bytes[2] -eq 0xBF) { $enc = New-Object System.Text.UTF8Encoding($true) }
+    $text = [IO.File]::ReadAllText($ini)
+    $nl = "`n"; if ($text -match "`r`n") { $nl = "`r`n" }
+    $lines = $text -split "\r?\n"
+    $section = ''
+    $done = @{}
+    for ($i = 0; $i -lt $lines.Count; $i++) {
+        $l = $lines[$i]
+        if ($l -match '^\s*\[([^\]]+)\]') { $section = $Matches[1].Trim(); continue }
+        if ($l -match '^\s*;') { continue }
+        if ($l -match '^\s*([^=;\s]+)\s*=') {
+            $k = $Matches[1]
+            foreach ($c in $changes) {
+                if ($c.Key -eq $k -and ($c.Section -eq '*' -or $c.Section -eq $section)) {
+                    $lines[$i] = "$k=$($c.Value)"
+                    $done[$c.Key] = $true
+                }
+            }
+        }
+    }
+    $fi = Get-Item $ini
+    $ro = $fi.IsReadOnly
+    if ($ro) { $fi.IsReadOnly = $false }
+    [IO.File]::WriteAllText($ini, ($lines -join $nl), $enc)
+    if ($ro) { $fi.IsReadOnly = $true }
+    $applied = @($changes | Where-Object { $done.ContainsKey($_.Key) })
+    $skipped = @($changes | Where-Object { -not $done.ContainsKey($_.Key) })
+    return [pscustomobject]@{ Applied = $applied; Skipped = $skipped }
+}
+
+function Get-ProChanges($pro, [int]$myDpi, [bool]$adapt, [bool]$doSens, [bool]$doFov, [bool]$doGfx, [bool]$doDisplay) {
+    $ch = New-Object System.Collections.ArrayList
+    function Add-Ch($sec, $key, $val, $label) { [void]$ch.Add([pscustomobject]@{ Section=$sec; Key=$key; Value=$val; Label=$label }) }
+    if ($doSens) {
+        $sens = $pro.Sens; $mult = $pro.Mult
+        if ($adapt -and $myDpi -gt 0 -and $myDpi -ne $pro.DPI) {
+            $cv = Convert-Sens $pro.Sens $pro.Mult $pro.DPI $myDpi
+            $sens = $cv.Sens; $mult = $cv.Mult
+        }
+        Add-Ch '*' 'MouseYawSensitivity' $sens "Sensibilidad horizontal = $sens"
+        Add-Ch '*' 'MousePitchSensitivity' $sens "Sensibilidad vertical = $sens"
+        Add-Ch '*' 'MouseSensitivityMultiplierUnit' (Format-Inv '{0:F6}' $mult) ("Multiplicador = " + (Format-Inv '{0}' $mult))
+        if ($pro.ADS.Count -gt 0) {
+            Add-Ch '*' 'ADSMouseUseSpecific' 1 'ADS avanzado (por mira) = activado'
+            foreach ($mag in $pro.ADS.Keys) {
+                foreach ($k in $AdsKeys[$mag]) { Add-Ch '*' $k $pro.ADS[$mag] "ADS $mag = $($pro.ADS[$mag])" }
+            }
+        }
+    }
+    if ($doFov -and $pro.FOV) { Add-Ch '*' 'DefaultFOV' (Format-Inv '{0:F6}' ([double]$pro.FOV)) "Campo de visión = $($pro.FOV)" }
+    if ($doDisplay) {
+        Add-Ch 'DISPLAY_SETTINGS' 'WindowMode' 0 'Pantalla completa'
+        Add-Ch 'DISPLAY_SETTINGS' 'VSync' 0 'VSync desactivado'
+        Add-Ch 'DISPLAY_SETTINGS' 'UseLetterbox' 0 'Letterbox desactivado'
+        if ($null -ne $pro.Reflex) { Add-Ch '*' 'NVReflex' $pro.Reflex ("NVIDIA Reflex = " + @('Off','On','On + Boost')[$pro.Reflex]) }
+    }
+    if ($doGfx -and $pro.Gfx.Count -gt 0) {
+        Add-Ch 'QUALITY' 'OverallQualityLevelName' 'Custom' 'Calidad general = Personalizada'
+        foreach ($k in $pro.Gfx.Keys) {
+            $v = $pro.Gfx[$k]
+            $map = $QualityMap
+            if ($k -eq 'TextureFiltering') { $map = $FilterMap }
+            if ($k -eq 'AntiAliasing') { $map = $AAMap }
+            if ($map.ContainsKey($v)) { Add-Ch 'CUSTOM_QUALITY' $k $map[$v] "$($GfxNames[$k]) = $v" }
+        }
+    }
+    return $ch
+}
+
+function Get-ProText($pro, [int]$myDpi, [bool]$adapt) {
+    $nl = "`r`n"
+    $t  = "$($pro.Name.ToUpper())  ·  $($pro.Team)$nl"
+    $t += "Datos de prosettings.net (actualizado: $($pro.Updated))$nl$nl"
+    $t += "MOUSE$nl"
+    $t += "  DPI $($pro.DPI)  ·  $($pro.Hz) Hz  ·  Windows $($pro.WinSens)/11$nl"
+    $t += "  Sensibilidad H/V: $($pro.Sens) / $($pro.Sens)  ·  Multiplicador " + (Format-Inv '{0}' $pro.Mult) + $nl
+    $edpi = [math]::Round($pro.Sens * $pro.Mult / 0.02 * $pro.DPI)
+    $t += "  Sensibilidad efectiva (eDPI equivalente a 0.02): $edpi$nl"
+    if ($pro.ADS.Count -gt 0) { $t += "  ADS: " + (($pro.ADS.Keys | ForEach-Object { "$_ = $($pro.ADS[$_])" }) -join '  ·  ') + $nl }
+    if ($adapt -and $myDpi -gt 0 -and $myDpi -ne $pro.DPI) {
+        $cv = Convert-Sens $pro.Sens $pro.Mult $pro.DPI $myDpi
+        $t += "  >> Con TU mouse a $myDpi DPI se pondrá: $($cv.Sens) / $($cv.Sens) con multiplicador " + (Format-Inv '{0}' $cv.Mult) + $nl
+        $t += "     (se siente igual que el de $($pro.Name); diferencia " + (Format-Inv '{0:P1}' $cv.Err) + ")$nl"
+    }
+    $t += "$($nl)PANTALLA$nl"
+    $t += "  Resolución $($pro.Res)  ·  Relación $($pro.Aspect)  ·  FOV $($pro.FOV)$nl"
+    $br = 'no publicado'; if ($pro.Brightness) { $br = $pro.Brightness }
+    $rs = 'no publicado'; if ($pro.RenderScaling) { $rs = $pro.RenderScaling }
+    $t += "  Brillo $br  ·  Render scaling $rs$nl"
+    $t += "$($nl)GRÁFICOS$nl"
+    if ($pro.Gfx.Count -eq 0) { $t += "  No publicados (solo se copian mouse y FOV).$nl" }
+    foreach ($k in $pro.Gfx.Keys) { $t += ("  {0,-34} {1}" -f $GfxNames[$k], $pro.Gfx[$k]) + $nl }
+    $t += "$($nl)HAZLO A MANO$nl"
+    $t += "  · En el software de tu mouse: $($pro.DPI) DPI y $($pro.Hz) Hz (o deja tu DPI y activa 'Adaptar').$nl"
+    $t += "  · En el juego: relación de aspecto $($pro.Aspect), brillo y render scaling.$nl"
+    if ($pro.Aspect -ne '16:9') { $t += "    Para jugar 'estirado' ($($pro.Aspect)) crea una resolución personalizada en el panel de NVIDIA/AMD.$nl" }
+    $t += "  · Teclas: $($pro.Name) no publica sus controles; los de R6 se cambian dentro del juego.$nl"
+    return $t
+}
+
+function Set-WindowsMouse6 {
+    $p = 'HKCU:\Control Panel\Mouse'
+    Set-RegValue $p 'MouseSensitivity' '10' 'String'   # 10 = la 6ª muesca de 11
+    Set-RegValue $p 'MouseSpeed' '0' 'String'          # sin "Mejorar precisión del puntero"
+    Set-RegValue $p 'MouseThreshold1' '0' 'String'
+    Set-RegValue $p 'MouseThreshold2' '0' 'String'
+    try {
+        if (-not ('R6PB.Spi' -as [type])) {
+            Add-Type -Namespace R6PB -Name Spi -MemberDefinition @'
+[DllImport("user32.dll")] public static extern bool SystemParametersInfo(uint a, uint b, int[] c, uint d);
+[DllImport("user32.dll", EntryPoint="SystemParametersInfo")] public static extern bool SystemParametersInfoPtr(uint a, uint b, IntPtr c, uint d);
+'@
+        }
+        [void][R6PB.Spi]::SystemParametersInfo(0x0004, 0, [int[]](0, 0, 0), 3)        # aceleración apagada
+        [void][R6PB.Spi]::SystemParametersInfoPtr(0x0071, 0, [IntPtr]10, 3)           # velocidad 6/11
+    } catch {}
+    Log '  Mouse de Windows: 6/11 y sin aceleración (Mejorar precisión del puntero = apagado).'
+}
+
+# ==========================================================
 #  INTERFAZ
 # ==========================================================
 function New-Lbl($text, $x, $y, $w, $h, $font = $Font, $color = $Text) {
@@ -975,6 +1167,123 @@ $tipsBox.Location = New-Object System.Drawing.Point(16, 14); $tipsBox.Size = New
 $tipsBox.BackColor = $Panel; $tipsBox.ForeColor = $Text; $tipsBox.Font = $Font
 $tipsBox.Text = $tips -replace "(?<!\r)\n", "`r`n"
 $tpTips.Controls.Add($tipsBox)
+
+# ==========================================================
+#  PESTAÑA 5: CONFIGURACIÓN DE PROS
+# ==========================================================
+$tpPro = New-Page '5. Config. de pros'
+$tabs.TabPages.Add($tpPro)
+
+$tpPro.Controls.Add((New-Lbl 'Jugador:' 14 10 160 20 $FontBold $Muted))
+$lbPros = New-Object System.Windows.Forms.ListBox
+$lbPros.Location = New-Object System.Drawing.Point(14, 32)
+$lbPros.Size = New-Object System.Drawing.Size(170, 200)
+$lbPros.BackColor = $Panel2; $lbPros.ForeColor = $Text; $lbPros.BorderStyle = 'None'
+$lbPros.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
+foreach ($p in $Pros) { [void]$lbPros.Items.Add($p.Name) }
+$tpPro.Controls.Add($lbPros)
+$tpPro.Controls.Add((New-Lbl 'Se aplica al perfil de R6 elegido en la pestaña 3. Los pros cambian su config seguido: revisa la fecha.' 14 240 170 120 $FontSm $Muted))
+
+$txtPro = New-Object System.Windows.Forms.TextBox
+$txtPro.Multiline = $true; $txtPro.ReadOnly = $true; $txtPro.ScrollBars = 'Vertical'
+$txtPro.Location = New-Object System.Drawing.Point(196, 10)
+$txtPro.Size = New-Object System.Drawing.Size(445, 388)
+$txtPro.BackColor = $Bg; $txtPro.ForeColor = $Text; $txtPro.BorderStyle = 'None'
+$txtPro.Font = New-Object System.Drawing.Font('Consolas', 9)
+$tpPro.Controls.Add($txtPro)
+
+$tpPro.Controls.Add((New-Lbl 'DPI de TU mouse:' 655 12 120 22 $FontBold $Muted))
+$txtDpi = New-Object System.Windows.Forms.TextBox
+$txtDpi.Text = '800'; $txtDpi.Location = New-Object System.Drawing.Point(780, 9)
+$txtDpi.Size = New-Object System.Drawing.Size(70, 24)
+$txtDpi.BackColor = $Panel2; $txtDpi.ForeColor = $Text; $txtDpi.BorderStyle = 'FixedSingle'
+$tpPro.Controls.Add($txtDpi)
+
+function New-Chk($text, $y, $checked) {
+    $c = New-Object System.Windows.Forms.CheckBox
+    $c.Text = $text; $c.Checked = $checked; $c.ForeColor = $Text; $c.Font = $Font
+    $c.Location = New-Object System.Drawing.Point(655, $y); $c.Size = New-Object System.Drawing.Size(275, 22)
+    return $c
+}
+$chkAdapt = New-Chk 'Adaptar sensibilidad a mi DPI' 40 $true
+$chkSens  = New-Chk 'Sensibilidad y ADS' 76 $true
+$chkFov   = New-Chk 'Campo de visión (FOV)' 100 $true
+$chkGfx   = New-Chk 'Gráficos' 124 $true
+$chkDisp  = New-Chk 'Pantalla completa, sin VSync, Reflex' 148 $true
+$chkWin   = New-Chk 'Mouse de Windows 6/11 sin aceleración' 172 $true
+$tpPro.Controls.AddRange(@($chkAdapt, $chkSens, $chkFov, $chkGfx, $chkDisp, $chkWin))
+
+$btnApplyPro   = New-Btn 'APLICAR CONFIG' 655 206 275 44 -Primary
+$btnRestorePro = New-Btn 'Volver a MI config del juego' 655 258 275 36
+$tpPro.Controls.AddRange(@($btnApplyPro, $btnRestorePro))
+$tpPro.Controls.Add((New-Lbl 'Antes del primer cambio se guarda tu config como GameSettings.ini.mi-config. Cierra el juego antes de aplicar y revisa los gráficos en el menú al entrar.' 655 302 275 96 $FontSm $Muted))
+
+function Get-MyDpi { $d = 0; [void][int]::TryParse($txtDpi.Text.Trim(), [ref]$d); return $d }
+function Update-ProView {
+    $i = $lbPros.SelectedIndex
+    if ($i -lt 0) { return }
+    $pro = $Pros[$i]
+    $txtPro.Text = Get-ProText $pro (Get-MyDpi) $chkAdapt.Checked
+    $btnApplyPro.Text = "APLICAR CONFIG DE $($pro.Name.ToUpper())"
+}
+$lbPros.Add_SelectedIndexChanged({ Update-ProView })
+$txtDpi.Add_TextChanged({ Update-ProView })
+$chkAdapt.Add_CheckedChanged({ Update-ProView })
+
+$btnApplyPro.Add_Click({
+    $i = $lbPros.SelectedIndex
+    if ($i -lt 0) { Show-Msg 'Elige un jugador.'; return }
+    $pro = $Pros[$i]
+    $p = $cbProfile.SelectedIndex
+    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini. Ve a la pestaña 3 y presiona "Buscar".'; return }
+    if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) {
+        Show-Msg 'Cierra Rainbow Six Siege por completo primero; si no, el juego sobrescribe los cambios al salir.' 'Warning'; return
+    }
+    $myDpi = Get-MyDpi
+    if ($chkAdapt.Checked -and $myDpi -le 0) { Show-Msg 'Escribe el DPI de tu mouse (por ejemplo 400, 800 o 1600).'; return }
+    if (-not (Ask "¿Aplicar la configuración de $($pro.Name) a tu perfil de R6?`n`nTu configuración actual se guarda y puedes volver a ella con 'Volver a MI config del juego'.")) { return }
+
+    $ini = $script:IniList[$p]
+    $mine = "$ini.mi-config"
+    if (-not (Test-Path $mine)) { Copy-Item $ini $mine; Log "  Tu config original se guardó en $mine" }
+
+    Set-Busy $true
+    Log "=== Aplicando config de $($pro.Name) ==="
+    try {
+        $ch = Get-ProChanges $pro $myDpi $chkAdapt.Checked $chkSens.Checked $chkFov.Checked $chkGfx.Checked $chkDisp.Checked
+        $r = Set-IniKeys $ini $ch
+        foreach ($c in $r.Applied) { Log "  ✔ $($c.Label)" }
+        foreach ($c in $r.Skipped) { Log "  – No existe '$($c.Key)' en tu archivo (hazlo en el juego): $($c.Label)" }
+        if ($chkWin.Checked) { Set-WindowsMouse6 }
+        Log "=== Config de $($pro.Name) aplicada ($($r.Applied.Count) cambios) ==="
+        $msg = "Listo: $($r.Applied.Count) ajustes de $($pro.Name) aplicados."
+        if ($r.Skipped.Count -gt 0) { $msg += "`n$($r.Skipped.Count) ajustes no existen en tu versión del juego (están en el registro de abajo)." }
+        $msg += "`n`nFalta hacer a mano:`n• DPI y Hz en el software de tu mouse"
+        if ($chkAdapt.Checked) { $msg += " (deja tus $myDpi DPI)" } else { $msg += " ($($pro.DPI) DPI, $($pro.Hz) Hz)" }
+        $msg += "`n• Relación de aspecto $($pro.Aspect), brillo y render scaling en el juego`n`nAl entrar al juego revisa el menú de gráficos por si alguno quedó en un nivel distinto."
+        Set-Busy $false
+        Show-Msg $msg
+    } catch {
+        Set-Busy $false
+        Log "  Error: $($_.Exception.Message)"
+        Show-Msg "No se pudo aplicar: $($_.Exception.Message)" 'Error'
+    }
+})
+
+$btnRestorePro.Add_Click({
+    $p = $cbProfile.SelectedIndex
+    if ($p -lt 0) { Show-Msg 'No hay perfil de R6 seleccionado (pestaña 3).'; return }
+    $ini = $script:IniList[$p]; $mine = "$ini.mi-config"
+    if (-not (Test-Path $mine)) { Show-Msg 'Todavía no has aplicado ninguna config de pro en este perfil.'; return }
+    if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego primero.' 'Warning'; return }
+    if (-not (Ask '¿Regresar tu GameSettings.ini a como estaba antes de copiar configs de pros?')) { return }
+    Copy-Item $mine $ini -Force
+    Log '  GameSettings.ini restaurado a tu configuración original.'
+    Load-Regions
+    Show-Msg "Tu configuración del juego fue restaurada.`n(El mouse de Windows se revierte con 'Restaurar todo como estaba' en la pestaña 2.)"
+})
+
+$lbPros.SelectedIndex = 0
 
 # ---------- Arranque ----------
 $form.Add_Shown({

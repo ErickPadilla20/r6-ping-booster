@@ -2,9 +2,9 @@
 
 Optimizador de red para **Rainbow Six Siege** en Windows 10/11. Tiene interfaz gráfica, no hay que instalar nada y **todos los cambios se pueden revertir** con un clic.
 
-Mide tu conexión, te dice dónde está el problema (Wi-Fi, router, proveedor o servidor), aplica los ajustes de red de Windows que más se recomiendan para juegos competitivos y te ayuda a fijar el servidor de R6 con menos ping.
+Mide tu conexión, te dice dónde está el problema (Wi-Fi, router, proveedor o servidor), aplica los ajustes de red de Windows que más se recomiendan para juegos competitivos, te ayuda a fijar el servidor de R6 con menos ping y **copia la configuración de mouse y gráficos de jugadores profesionales** como Spoit.
 
-> Proyecto independiente, sin relación con Ubisoft. No modifica ni inyecta nada en el juego. El único archivo del juego que toca es `GameSettings.ini`, y solo para cambiar la opción de servidor, que el propio juego permite editar.
+> Proyecto independiente, sin relación con Ubisoft ni con los jugadores mencionados. No modifica ni inyecta nada en el juego. El único archivo del juego que toca es `GameSettings.ini` (servidor, sensibilidad, FOV y gráficos), el mismo que el juego guarda cuando cambias opciones en el menú.
 
 ---
 
@@ -119,6 +119,32 @@ Además tiene un botón para abrir la **página de estado de los servidores** de
 ### 4. Consejos
 
 Lista de lo que más baja el ping, en orden de impacto: cable Ethernet, servidor correcto, nadie más descargando, QoS/SQM en el router (contra el *bufferbloat*), reiniciar el router, quitar VPNs y cuándo el problema ya es del proveedor.
+
+### 5. Configuración de pros
+
+Copia la configuración publicada de **Spoit, Shaiiko, Beaulo, Pengu y Bullet1** (datos de [prosettings.net](https://prosettings.net/games/rainbow-six), consultados en diciembre de 2026).
+
+| Jugador | DPI | Hz | Sens H/V | Multiplicador | FOV | Aspecto | Gráficos |
+|---|---|---|---|---|---|---|---|
+| Spoit | 1600 | 2000 | 60 | 0.001 | 89 | 3:2 | Todo bajo, sombras medias |
+| Shaiiko | 400 | 2000 | 12 | 0.02 | 84 | 4:3 | Todo bajo, sombras altas |
+| Beaulo | 800 | 2000 | 38 | 0.002 | 90 | 4:3 | Texturas muy altas, resto bajo |
+| Pengu | 1600 | 1000 | 2 | 0.02 | 85 | 16:10 | Medio, T-AA |
+| Bullet1 | 400 | 1000 | 10 | 0.02 | 84 | 4:3 | No publicados |
+
+**Qué copia automáticamente** (en `GameSettings.ini`, solo claves que ya existen en tu archivo):
+
+- **Sensibilidad:** `MouseYawSensitivity`, `MousePitchSensitivity`, `MouseSensitivityMultiplierUnit` y ADS por mira (`ADSMouseUseSpecific`, `ADSMouseSensitivity1x`, `2xHalf`, `3x`, `4x`, `5x`, `12x`).
+- **FOV:** `DefaultFOV`.
+- **Pantalla:** pantalla completa, VSync apagado, sin letterbox y NVIDIA Reflex (`NVReflex`).
+- **Gráficos:** `[QUALITY] OverallQualityLevelName=Custom` y la sección `[CUSTOM_QUALITY]` (`Texture`, `Geometry`, `Lighting`, `Shadow`, `Reflection`, `VFX`, `AO`, `LensEffects`, `DOF`, `AntiAliasing`, `TextureFiltering`). Ubisoft no documenta los números de cada nivel; "Bajo" y "Apagado" son 0, y los niveles más altos se escriben en el orden del menú. Revisa el menú de gráficos al entrar.
+- **Mouse de Windows:** sensibilidad 6/11 y sin "Mejorar precisión del puntero", como usan todos estos pros (`HKCU\Control Panel\Mouse`, con respaldo).
+
+**Adaptar a tu DPI:** si tu mouse tiene otro DPI que el del pro, la app calcula la sensibilidad que se **siente igual** (misma distancia de mouse por giro). Usa la fórmula `sensibilidad × multiplicador × DPI` y elige un multiplicador fino para que el slider tenga precisión. Ejemplo: Spoit juega 60 con 0.001 a 1600 DPI; con un mouse a 800 DPI la app pone 60 con 0.002.
+
+**Lo que hay que hacer a mano** (la app te lo indica): el DPI y los Hz en el software de tu mouse, la relación de aspecto, el brillo y el render scaling en el menú del juego, y la resolución estirada en el panel de NVIDIA/AMD. Ningún jugador publica sus teclas, así que no se copian controles.
+
+Antes del primer cambio se guarda tu archivo como `GameSettings.ini.mi-config`, y el botón **"Volver a MI config del juego"** lo restaura.
 
 ---
 
