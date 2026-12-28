@@ -1124,15 +1124,28 @@ $cfgFile = Join-Path $dir 'audio.json'
 $logFile = Join-Path $dir 'audio.log'
 $eapo = Join-Path $env:ProgramFiles 'EqualizerAPO\config'
 $stateFile = Join-Path $dir 'audio-estado.json'
+$monFile = Join-Path $dir 'monitor.json'
 $voice = 'Discord','DiscordPTB','DiscordCanary','TeamSpeak','ts3client_win64','Mumble','RainbowSix','RainbowSix_Vulkan','RainbowSix_BE'
 function L($m) { Add-Content $logFile ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }
 Add-Type -TypeDefinition $VolCs
+Add-Type -TypeDefinition $MonCs
+$vcp = @{ Brightness = 0x10; Contrast = 0x12; Sharpness = 0x87 }
+function Set-MonPct([int]$code, [int]$pct) {
+    foreach ($s in [R6PBM.Mon]::List()) {
+        $i = [int]($s -split '\|')[0]
+        $g = [R6PBM.Mon]::Get($i, $code)
+        if ($g -and $g[1] -gt 0) { [void][R6PBM.Mon]::Set($i, $code, [int][math]::Round($g[1] * $pct / 100.0)) }
+    }
+}
 function Restore-Normal {
     if (Test-Path $stateFile) {
         $st = Get-Content $stateFile -Raw | ConvertFrom-Json
         if ($st.DefaultId) { try { [R6PBA.Vol]::SetDefault($st.DefaultId) } catch {} }
         if ($null -ne $st.Volume) { try { [R6PBA.Vol]::Set([float]$st.Volume) } catch {} }
         foreach ($s in @($st.Sessions)) { try { [void][R6PBA.Vol]::SetSession([int]$s.Pid, [float]$s.Vol) } catch {} }
+        foreach ($m in @($st.Monitor)) { try { [void][R6PBM.Mon]::Set([int]$m.Index, [int]$m.Code, [int]$m.Val) } catch {} }
+        if ($st.Gamma) { try { [void][R6PBM.Mon]::RestoreGamma() } catch {} }
+        if ($st.PrevHz) { try { [void][R6PBM.Mon]::SetRefresh([int]$st.PrevHz, $false) } catch {} }
         Remove-Item $stateFile -Force
     }
     $bak = Join-Path $eapo 'config-antes-r6.txt'
@@ -1166,6 +1179,25 @@ while ($true) {
                 if ($st.Sessions.Count -gt 0) { L "Otras apps bajadas al $($cfg.OthersPct)% ($($st.Sessions.Count))." }
             } catch {}
         }
+        $gammaOn = $false
+        if (Test-Path $monFile) {
+            $mc = Get-Content $monFile -Raw | ConvertFrom-Json
+            if ($mc.Enabled) {
+                $st.Monitor = @()
+                foreach ($k in 'Brightness', 'Contrast', 'Sharpness') {
+                    if (-not $mc."Use$k") { continue }
+                    foreach ($s in [R6PBM.Mon]::List()) {
+                        $i = [int]($s -split '\|')[0]
+                        $g = [R6PBM.Mon]::Get($i, $vcp[$k])
+                        if ($g) { $st.Monitor += @{ Index = $i; Code = $vcp[$k]; Val = $g[0] } }
+                    }
+                    Set-MonPct $vcp[$k] ([int]$mc.$k)
+                }
+                if ($mc.UseGamma) { [void][R6PBM.Mon]::SaveGamma(); if ([R6PBM.Mon]::SetGamma([double]$mc.Gamma)) { $st.Gamma = $true; $gammaOn = $true; $gammaNext = (Get-Date).AddSeconds(5) } }
+                if ($mc.ForceMaxHz) { $r = [R6PBM.Mon]::Refresh(); if ($r -and $r[0] -lt $r[1] -and [R6PBM.Mon]::SetRefresh($r[1], $false) -eq 0) { $st.PrevHz = $r[0]; L "Monitor a $($r[1]) Hz." } }
+                L "Perfil del monitor puesto (brillo: $(if ($mc.UseBrightness) { $mc.Brightness } else { '-' }), sombras: $(if ($mc.UseGamma) { $mc.Gamma } else { '-' }))."
+            }
+        }
         $st | ConvertTo-Json -Depth 4 | Set-Content $stateFile
         if ($cfg.UseEQ -and (Test-Path (Join-Path $eapo 'config.txt')) -and (Test-Path (Join-Path $eapo 'r6-pasos.txt'))) {
             Copy-Item (Join-Path $eapo 'config.txt') (Join-Path $eapo 'config-antes-r6.txt') -Force
@@ -1180,9 +1212,12 @@ while ($true) {
         if ($cfg.Priority) { $prioAt = (Get-Date).AddSeconds(20) }
     } elseif (-not $running -and $inGame) {
         $inGame = $false
+        $gammaOn = $false
         Restore-Normal
         L 'R6 cerrado: audio y apps regresados a la normalidad.'
     }
+    # Algunos juegos regresan la gamma al cargar: la volvemos a poner cada pocos segundos
+    if ($inGame -and $gammaOn -and (Get-Date) -ge $gammaNext) { [void][R6PBM.Mon]::SetGamma([double]$mc.Gamma); $gammaNext = (Get-Date).AddSeconds(5) }
     if ($inGame -and $prioAt -and (Get-Date) -ge $prioAt) {
         $prioAt = $null
         foreach ($p in Get-Process -Name 'RainbowSix','RainbowSix_Vulkan') {
@@ -1195,7 +1230,7 @@ while ($true) {
 
 function Enable-AudioAuto {
     $c = Get-AudioCfg; Save-AudioCfg $c
-    $text = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n" + $WatcherBody
+    $text = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n" + $WatcherBody
     [IO.File]::WriteAllText($WatcherFile, $text, (New-Object System.Text.UTF8Encoding($true)))
     if (Test-Eapo) { [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), (Get-EqText $c.EqPreset), [System.Text.Encoding]::ASCII) }
     if ($c.NoDucking) { Set-NoDucking }
@@ -1225,11 +1260,218 @@ function Disable-AudioAuto {
             if ($j.DefaultId) { [void](Set-AudioOutput $j.DefaultId) }
             if ($null -ne $j.Volume) { [R6PBA.Vol]::Set([float]$j.Volume) }
             foreach ($s in @($j.Sessions)) { try { [void][R6PBA.Vol]::SetSession([int]$s.Pid, [float]$s.Vol) } catch {} }
+            foreach ($m in @($j.Monitor)) { try { [void][R6PBM.Mon]::Set([int]$m.Index, [int]$m.Code, [int]$m.Val) } catch {} }
+            if ($j.Gamma) { try { [void][R6PBM.Mon]::SetGamma(1.0) } catch {} }
+            if ($j.PrevHz) { try { [void][R6PBM.Mon]::SetRefresh([int]$j.PrevHz, $false) } catch {} }
         } catch {}
         Remove-Item $st -Force
     }
     $script:AudioOn = $false
     Log '  Modo juego automático desactivado.'
+}
+
+# ==========================================================
+#  MONITOR: BRILLO, CONTRASTE, NITIDEZ (DDC/CI), SOMBRAS (GAMMA) Y FRECUENCIA
+# ==========================================================
+$MonCs = @'
+using System; using System.Collections.Generic; using System.Runtime.InteropServices; using System.Text;
+namespace R6PBM {
+  public static class Mon {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    struct PHYSICAL_MONITOR { public IntPtr h; [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 128)] public string desc; }
+    delegate bool MonEnum(IntPtr hMon, IntPtr hdc, IntPtr rect, IntPtr data);
+    [DllImport("user32.dll")] static extern bool EnumDisplayMonitors(IntPtr hdc, IntPtr clip, MonEnum cb, IntPtr data);
+    [DllImport("dxva2.dll", SetLastError = true)] static extern bool GetNumberOfPhysicalMonitorsFromHMONITOR(IntPtr hMon, out uint n);
+    [DllImport("dxva2.dll", SetLastError = true)] static extern bool GetPhysicalMonitorsFromHMONITOR(IntPtr hMon, uint n, [Out] PHYSICAL_MONITOR[] arr);
+    [DllImport("dxva2.dll", SetLastError = true)] static extern bool DestroyPhysicalMonitor(IntPtr h);
+    [DllImport("dxva2.dll", SetLastError = true)] static extern bool GetVCPFeatureAndVCPFeatureReply(IntPtr h, byte code, IntPtr type, out uint cur, out uint max);
+    [DllImport("dxva2.dll", SetLastError = true)] static extern bool SetVCPFeature(IntPtr h, byte code, uint val);
+    [DllImport("dxva2.dll", SetLastError = true)] static extern bool GetCapabilitiesStringLength(IntPtr h, out uint len);
+    [DllImport("dxva2.dll", SetLastError = true, CharSet = CharSet.Ansi)] static extern bool CapabilitiesRequestAndCapabilitiesReply(IntPtr h, StringBuilder s, uint len);
+
+    static List<PHYSICAL_MONITOR> Open() {
+      List<PHYSICAL_MONITOR> l = new List<PHYSICAL_MONITOR>();
+      MonEnum cb = delegate (IntPtr hMon, IntPtr hdc, IntPtr rect, IntPtr data) {
+        uint n;
+        if (GetNumberOfPhysicalMonitorsFromHMONITOR(hMon, out n) && n > 0) {
+          PHYSICAL_MONITOR[] a = new PHYSICAL_MONITOR[n];
+          if (GetPhysicalMonitorsFromHMONITOR(hMon, n, a)) l.AddRange(a);
+        }
+        return true;
+      };
+      EnumDisplayMonitors(IntPtr.Zero, IntPtr.Zero, cb, IntPtr.Zero);
+      GC.KeepAlive(cb);
+      return l;
+    }
+    static void Close(List<PHYSICAL_MONITOR> l) { foreach (PHYSICAL_MONITOR m in l) DestroyPhysicalMonitor(m.h); }
+
+    // "indice|descripcion"
+    public static string[] List() {
+      List<PHYSICAL_MONITOR> l = Open(); List<string> r = new List<string>();
+      for (int i = 0; i < l.Count; i++) r.Add(i + "|" + l[i].desc);
+      Close(l); return r.ToArray();
+    }
+    // {actual, máximo} o null si el monitor no lo permite
+    public static int[] Get(int idx, int code) {
+      List<PHYSICAL_MONITOR> l = Open(); int[] r = null;
+      try { if (idx < l.Count) { uint c, m; if (GetVCPFeatureAndVCPFeatureReply(l[idx].h, (byte)code, IntPtr.Zero, out c, out m)) r = new int[] { (int)c, (int)m }; } }
+      finally { Close(l); }
+      return r;
+    }
+    public static bool Set(int idx, int code, int val) {
+      List<PHYSICAL_MONITOR> l = Open(); bool ok = false;
+      try { if (idx < l.Count) ok = SetVCPFeature(l[idx].h, (byte)code, (uint)Math.Max(0, val)); }
+      finally { Close(l); }
+      return ok;
+    }
+    public static string Caps(int idx) {
+      List<PHYSICAL_MONITOR> l = Open(); string s = "";
+      try {
+        uint len;
+        if (idx < l.Count && GetCapabilitiesStringLength(l[idx].h, out len) && len > 0) {
+          StringBuilder sb = new StringBuilder((int)len + 1);
+          if (CapabilitiesRequestAndCapabilitiesReply(l[idx].h, sb, len)) s = sb.ToString();
+        }
+      } finally { Close(l); }
+      return s;
+    }
+
+    // ---- Gamma (levantar sombras) en la pantalla principal ----
+    [StructLayout(LayoutKind.Sequential)] struct RAMP {
+      [MarshalAs(UnmanagedType.ByValArray, SizeConst = 256)] public ushort[] R;
+      [MarshalAs(UnmanagedType.ByValArray, SizeConst = 256)] public ushort[] G;
+      [MarshalAs(UnmanagedType.ByValArray, SizeConst = 256)] public ushort[] B;
+    }
+    [DllImport("user32.dll")] static extern IntPtr GetDC(IntPtr w);
+    [DllImport("user32.dll")] static extern int ReleaseDC(IntPtr w, IntPtr dc);
+    [DllImport("gdi32.dll")] static extern bool SetDeviceGammaRamp(IntPtr dc, ref RAMP r);
+    [DllImport("gdi32.dll")] static extern bool GetDeviceGammaRamp(IntPtr dc, ref RAMP r);
+    static RAMP saved; static bool hasSaved = false;
+    static RAMP NewRamp() { RAMP r = new RAMP(); r.R = new ushort[256]; r.G = new ushort[256]; r.B = new ushort[256]; return r; }
+    static bool Apply(RAMP r) { IntPtr dc = GetDC(IntPtr.Zero); try { return SetDeviceGammaRamp(dc, ref r); } finally { ReleaseDC(IntPtr.Zero, dc); } }
+    public static bool SaveGamma() {
+      RAMP r = NewRamp(); IntPtr dc = GetDC(IntPtr.Zero);
+      try { if (GetDeviceGammaRamp(dc, ref r)) { saved = r; hasSaved = true; } } finally { ReleaseDC(IntPtr.Zero, dc); }
+      return hasSaved;
+    }
+    public static bool RestoreGamma() { if (hasSaved) return Apply(saved); return SetGamma(1.0); }
+    // g > 1 aclara las zonas oscuras sin quemar las claras (1.0 = normal)
+    public static bool SetGamma(double g) {
+      if (g < 0.5) g = 0.5; if (g > 2.0) g = 2.0;
+      RAMP r = NewRamp();
+      for (int i = 0; i < 256; i++) {
+        double v = Math.Pow(i / 255.0, 1.0 / g) * 65535.0;
+        ushort u = (ushort)Math.Max(0, Math.Min(65535, (int)Math.Round(v)));
+        r.R[i] = u; r.G[i] = u; r.B[i] = u;
+      }
+      return Apply(r);
+    }
+
+    // ---- Frecuencia (Hz) de la pantalla principal ----
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    struct DEVMODE {
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+      public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra; public int dmFields;
+      public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+      public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+      public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+      public int dmDisplayFlags; public int dmDisplayFrequency;
+      public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType;
+      public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Ansi)] static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+    [DllImport("user32.dll", CharSet = CharSet.Ansi)] static extern int ChangeDisplaySettings(ref DEVMODE dm, int flags);
+    // {Hz actual, Hz máximo a la misma resolución}
+    public static int[] Refresh() {
+      DEVMODE cur = new DEVMODE(); cur.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+      if (!EnumDisplaySettings(null, -1, ref cur)) return null;
+      int max = cur.dmDisplayFrequency;
+      DEVMODE dm = new DEVMODE(); dm.dmSize = cur.dmSize;
+      for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++)
+        if (dm.dmPelsWidth == cur.dmPelsWidth && dm.dmPelsHeight == cur.dmPelsHeight && dm.dmBitsPerPel == cur.dmBitsPerPel && dm.dmDisplayFrequency > max) max = dm.dmDisplayFrequency;
+      return new int[] { cur.dmDisplayFrequency, max };
+    }
+    // persist=false: solo mientras dure la sesión; true: queda guardado en Windows. Devuelve 0 si funcionó.
+    public static int SetRefresh(int hz, bool persist) {
+      DEVMODE dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+      if (!EnumDisplaySettings(null, -1, ref dm)) return -1;
+      dm.dmDisplayFrequency = hz; dm.dmFields = 0x400000;
+      return ChangeDisplaySettings(ref dm, persist ? 1 : 0);
+    }
+  }
+}
+'@
+if (-not ('R6PBM.Mon' -as [type])) { try { Add-Type -TypeDefinition $MonCs -ErrorAction Stop } catch {} }
+
+$MonitorFile = Join-Path $AppDir 'monitor.json'
+$VcpCodes = [ordered]@{ Brightness = 0x10; Contrast = 0x12; Sharpness = 0x87 }
+$VcpNames = @{ Brightness = 'Brillo'; Contrast = 'Contraste'; Sharpness = 'Nitidez' }
+
+function Get-MonitorCfg {
+    $d = [ordered]@{ Enabled = $true; UseBrightness = $true; Brightness = 90; UseContrast = $false; Contrast = 70; UseSharpness = $false; Sharpness = 50; UseGamma = $true; Gamma = 1.15; ForceMaxHz = $true }
+    if (Test-Path $MonitorFile) { try { $j = Get-Content $MonitorFile -Raw | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $d[$p.Name] = $p.Value } } catch {} }
+    return [pscustomobject]$d
+}
+function Save-MonitorCfg($c) { $c | ConvertTo-Json | Set-Content -Path $MonitorFile -Encoding UTF8 }
+
+function Get-Monitors {
+    $r = @()
+    try { foreach ($s in [R6PBM.Mon]::List()) { $i, $n = $s -split '\|', 2; $r += [pscustomobject]@{ Index = [int]$i; Name = $n } } } catch {}
+    return $r
+}
+# Lee brillo/contraste/nitidez (en %) del primer monitor que los soporte. $null = no soportado.
+function Get-MonitorValues {
+    $v = [ordered]@{ Brightness = $null; Contrast = $null; Sharpness = $null; Via = $null }
+    foreach ($m in Get-Monitors) {
+        foreach ($k in $VcpCodes.Keys) {
+            if ($null -ne $v[$k]) { continue }
+            $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $VcpCodes[$k]) } catch {}
+            if ($g -and $g[1] -gt 0) { $v[$k] = [int][math]::Round(100.0 * $g[0] / $g[1]); $v.Via = 'DDC' }
+        }
+    }
+    if ($null -eq $v.Brightness) {
+        # Laptops: la pantalla integrada se controla por WMI
+        $w = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($w) { $v.Brightness = [int]$w.CurrentBrightness; $v.Via = 'WMI' }
+    }
+    return [pscustomobject]$v
+}
+# Pone un valor (en %) en todos los monitores que lo soporten. Devuelve cuántos cambiaron.
+function Set-MonitorValue([string]$what, [int]$pct) {
+    $n = 0
+    foreach ($m in Get-Monitors) {
+        $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $VcpCodes[$what]) } catch {}
+        if ($g -and $g[1] -gt 0) {
+            $val = [int][math]::Round($g[1] * [math]::Min(100, [math]::Max(0, $pct)) / 100.0)
+            try { if ([R6PBM.Mon]::Set($m.Index, $VcpCodes[$what], $val)) { $n++ } } catch {}
+        }
+    }
+    if ($n -eq 0 -and $what -eq 'Brightness') {
+        $w = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($w) { try { Invoke-CimMethod -InputObject $w -MethodName WmiSetBrightness -Arguments @{ Timeout = 0; Brightness = [byte]$pct } | Out-Null; $n = 1 } catch {} }
+    }
+    return $n
+}
+function Get-RefreshInfo { try { $r = [R6PBM.Mon]::Refresh(); if ($r) { return [pscustomobject]@{ Hz = $r[0]; Max = $r[1] } } } catch {}; return $null }
+
+# Probar el perfil sin abrir el juego
+$script:MonTest = $null
+function Start-MonitorTest($c) {
+    $script:MonTest = [ordered]@{ Values = (Get-MonitorValues); Gamma = $false; Hz = $null }
+    if ($c.UseBrightness) { [void](Set-MonitorValue 'Brightness' $c.Brightness) }
+    if ($c.UseContrast)   { [void](Set-MonitorValue 'Contrast' $c.Contrast) }
+    if ($c.UseSharpness)  { [void](Set-MonitorValue 'Sharpness' $c.Sharpness) }
+    if ($c.UseGamma) { try { [void][R6PBM.Mon]::SaveGamma(); $script:MonTest.Gamma = [R6PBM.Mon]::SetGamma([double]$c.Gamma) } catch {} }
+    if ($c.ForceMaxHz) { $ri = Get-RefreshInfo; if ($ri -and $ri.Hz -lt $ri.Max) { $script:MonTest.Hz = $ri.Hz; try { [void][R6PBM.Mon]::SetRefresh($ri.Max, $false) } catch {} } }
+}
+function Stop-MonitorTest {
+    if (-not $script:MonTest) { return }
+    $v = $script:MonTest.Values
+    foreach ($k in $VcpCodes.Keys) { if ($null -ne $v.$k) { [void](Set-MonitorValue $k $v.$k) } }
+    if ($script:MonTest.Gamma) { try { [void][R6PBM.Mon]::RestoreGamma() } catch {} }
+    if ($script:MonTest.Hz) { try { [void][R6PBM.Mon]::SetRefresh($script:MonTest.Hz, $false) } catch {} }
+    $script:MonTest = $null
 }
 
 # ==========================================================
@@ -1302,7 +1544,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.7.0'
+$AppVersion = '1.8.0'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -1377,7 +1619,7 @@ $tabs.Location = New-Object System.Drawing.Point(12, 72)
 $tabs.Size = New-Object System.Drawing.Size(950, 450)
 $tabs.DrawMode = 'OwnerDrawFixed'
 $tabs.SizeMode = 'Fixed'
-$tabs.ItemSize = New-Object System.Drawing.Size(132, 34)
+$tabs.ItemSize = New-Object System.Drawing.Size(116, 34)
 $tabs.Add_DrawItem({
     param($s, $e)
     $sel = ($e.Index -eq $s.SelectedIndex)
@@ -1987,7 +2229,7 @@ $btnRestorePro.Add_Click({
 # ==========================================================
 #  PESTAÑA 6: MOUSE Y PANTALLA
 # ==========================================================
-$tpMp = New-Page '6. Mouse/Pantalla'
+$tpMp = New-Page '6. Mouse/Res.'
 $tabs.TabPages.Add($tpMp)
 
 # ---- Columna izquierda: mouse + resolución estirada ----
@@ -2338,6 +2580,169 @@ $tpAud.Add_Enter({
 })
 $form.Add_FormClosing({ if ($script:EqTesting) { Stop-EqTest } })
 
+# ==========================================================
+#  PESTAÑA 8: MONITOR
+# ==========================================================
+$tpMon = New-Page '8. Monitor'
+$tabs.TabPages.Add($tpMon)
+
+$tpMon.Controls.Add((New-Lbl 'TU MONITOR' 14 8 300 20 $FontBold $Accent))
+$lblMonName = New-Lbl 'Buscando...' 14 30 445 20 $FontBold $Text
+$tpMon.Controls.Add($lblMonName)
+$lblMonInfo = New-Lbl '' 14 52 445 34 $FontSm $Muted
+$tpMon.Controls.Add($lblMonInfo)
+$lblHz = New-Lbl '' 14 90 290 20 $Font $Text
+$tpMon.Controls.Add($lblHz)
+$btnHzMax = New-Btn 'Dejarlo siempre al máximo' 304 86 155 28
+$tpMon.Controls.Add($btnHzMax)
+
+$tpMon.Controls.Add((New-Lbl 'PERFIL R6 (se pone al abrir R6 y se quita al cerrarlo)' 14 122 445 20 $FontBold $Accent))
+$script:MonRows = @{}
+function New-MonRow([string]$key, [string]$caption, [int]$y, [int]$min, [int]$max, [string]$hint) {
+    $c = New-Object System.Windows.Forms.CheckBox
+    $c.Text = $caption; $c.ForeColor = $Text; $c.Font = $Font
+    $c.Location = New-Object System.Drawing.Point(14, $y); $c.Size = New-Object System.Drawing.Size(150, 24)
+    $t = New-Object System.Windows.Forms.TrackBar
+    $t.Minimum = $min; $t.Maximum = $max; $t.TickFrequency = [int](($max - $min) / 10)
+    $t.Location = New-Object System.Drawing.Point(164, ($y - 4)); $t.Size = New-Object System.Drawing.Size(220, 40); $t.BackColor = $Panel
+    $v = New-Lbl '' 388 $y 70 22 $FontBold $Accent
+    $h = New-Lbl $hint 30 ($y + 24) 420 16 $FontSm $Muted
+    $tpMon.Controls.AddRange(@($c, $t, $v, $h))
+    $script:MonRows[$key] = @{ Chk = $c; Bar = $t; Val = $v }
+    return $t
+}
+$tbBri = New-MonRow 'Brightness' 'Brillo' 146 0 100 'Alto ayuda a ver en cuartos oscuros. Ajústalo a la luz de tu cuarto.'
+$tbCon = New-MonRow 'Contrast' 'Contraste' 190 0 100 'Normalmente 50-80. Al máximo se pierden detalles oscuros.'
+$tbSha = New-MonRow 'Sharpness' 'Nitidez' 234 0 100 'Un poco ayuda a ver bordes; demasiada crea halos.'
+$tbGam = New-MonRow 'Gamma' 'Aclarar sombras' 278 80 160 'Como el Black eQualizer: aclara lo oscuro sin quemar lo claro.'
+$chkHz = New-Object System.Windows.Forms.CheckBox
+$chkHz.Text = 'Forzar la frecuencia máxima del monitor mientras juegas'; $chkHz.ForeColor = $Text; $chkHz.Font = $Font
+$chkHz.Location = New-Object System.Drawing.Point(14, 322); $chkHz.Size = New-Object System.Drawing.Size(445, 22)
+$tpMon.Controls.Add($chkHz)
+$btnMonTest = New-Btn 'Probar ahora' 14 350 140 38
+$btnMonSave = New-Btn 'GUARDAR PERFIL' 162 350 170 38 -Primary
+$btnGammaReset = New-Btn 'Gamma normal' 340 350 119 38
+$tpMon.Controls.AddRange(@($btnMonTest, $btnMonSave, $btnGammaReset))
+
+$tpMon.Controls.Add((New-Lbl 'EN EL MENÚ DE TU MONITOR (botones del monitor, una vez)' 480 8 445 20 $FontBold $Accent))
+$monTips = @"
+Estas opciones son de cada marca y Windows no las puede
+cambiar; búscalas en el menú (OSD) de tu monitor:
+
+•  Modo de imagen: FPS / Juego / Usuario (sin "Cine" ni "Eco").
+•  Black eQualizer / Shadow Boost / Estabilizador de negro:
+   medio (BenQ: 6-12 de 20). Aclara esquinas oscuras.
+•  Overdrive / Tiempo de respuesta / AMA: "Rápido" o "Alto",
+   NO el máximo (crea estelas detrás de los enemigos).
+•  Modo de baja latencia / Low Input Lag: ACTIVADO.
+•  Contraste dinámico, sensor de luz, Eco, luz azul baja:
+   APAGADOS (cambian el brillo solos en medio de la partida).
+•  Color Vibrance / Saturación: un poco arriba (BenQ 10-15)
+   para que los operadores resalten.
+•  HDR: APAGADO para competitivo.
+•  FreeSync / G-Sync: activado, con FPS limitados un poco
+   debajo de tu frecuencia (ej. 237 en 240 Hz), o apagado
+   con FPS libres si buscas la latencia mínima.
+
+IMPORTANTE: activa "DDC/CI" en el menú del monitor para que
+la app pueda cambiar brillo, contraste y nitidez.
+"@
+$tipsMon = New-Object System.Windows.Forms.TextBox
+$tipsMon.Multiline = $true; $tipsMon.ReadOnly = $true; $tipsMon.BorderStyle = 'None'; $tipsMon.ScrollBars = 'Vertical'
+$tipsMon.Location = New-Object System.Drawing.Point(480, 30); $tipsMon.Size = New-Object System.Drawing.Size(445, 324)
+$tipsMon.BackColor = $Panel; $tipsMon.ForeColor = $Text; $tipsMon.Font = New-Object System.Drawing.Font('Consolas', 9)
+$tipsMon.Text = $monTips -replace "(?<!\r)\n", "`r`n"
+$tpMon.Controls.Add($tipsMon)
+$lblMonState = New-Lbl '' 480 358 445 40 $FontSm $Muted
+$tpMon.Controls.Add($lblMonState)
+
+$script:MonValues = $null
+function Update-MonLabels {
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $script:MonRows[$k].Val.Text = "$($script:MonRows[$k].Bar.Value)%" }
+    $script:MonRows['Gamma'].Val.Text = (Format-Inv '{0:0.00}' ($tbGam.Value / 100.0))
+}
+foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Gamma') { $script:MonRows[$k].Bar.Add_ValueChanged({ Update-MonLabels }) }
+
+function Get-MonitorCfgFromUi {
+    return [pscustomobject]@{
+        Enabled = $true
+        UseBrightness = [bool]$script:MonRows['Brightness'].Chk.Checked; Brightness = $tbBri.Value
+        UseContrast   = [bool]$script:MonRows['Contrast'].Chk.Checked;   Contrast   = $tbCon.Value
+        UseSharpness  = [bool]$script:MonRows['Sharpness'].Chk.Checked;  Sharpness  = $tbSha.Value
+        UseGamma      = [bool]$script:MonRows['Gamma'].Chk.Checked;      Gamma      = [math]::Round($tbGam.Value / 100.0, 2)
+        ForceMaxHz    = [bool]$chkHz.Checked
+    }
+}
+function Update-MonitorView {
+    $mons = @(Get-Monitors)
+    $script:MonValues = Get-MonitorValues
+    $v = $script:MonValues
+    if ($mons.Count -gt 0) { $lblMonName.Text = ($mons | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', ' } else { $lblMonName.Text = 'Monitor' }
+    $sup = @(); $nos = @()
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { if ($null -ne $v.$k) { $sup += $VcpNames[$k] } else { $nos += $VcpNames[$k] } }
+    if ($v.Via -eq 'WMI') { $lblMonInfo.Text = 'Pantalla de laptop: la app controla el brillo. Contraste y nitidez no aplican.'; $lblMonInfo.ForeColor = $Text }
+    elseif ($sup.Count -gt 0) {
+        $lblMonInfo.Text = "Control por DDC/CI ✔: $($sup -join ', ')." + $(if ($nos.Count) { " Tu monitor no permite: $($nos -join ', ')." } else { '' })
+        $lblMonInfo.ForeColor = $Good
+    } else {
+        $lblMonInfo.Text = "Tu monitor no respondió por DDC/CI. Actívalo en el menú del monitor (a veces se llama 'DDC/CI'). El aclarado de sombras y los Hz sí funcionan."
+        $lblMonInfo.ForeColor = $Warn
+    }
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') {
+        $ok = ($null -ne $v.$k)
+        $script:MonRows[$k].Chk.Enabled = $ok; $script:MonRows[$k].Bar.Enabled = $ok
+        if (-not $ok) { $script:MonRows[$k].Chk.Checked = $false }
+    }
+    $ri = Get-RefreshInfo
+    if ($ri) {
+        $lblHz.Text = "Frecuencia: $($ri.Hz) Hz (máximo: $($ri.Max) Hz)"
+        if ($ri.Hz -lt $ri.Max) { $lblHz.ForeColor = $Bad; $btnHzMax.Enabled = $true } else { $lblHz.ForeColor = $Good; $btnHzMax.Enabled = $false }
+    } else { $lblHz.Text = 'No pude leer la frecuencia.'; $btnHzMax.Enabled = $false }
+    if ($script:MonTest) { $btnMonTest.Text = 'Quitar prueba' } else { $btnMonTest.Text = 'Probar ahora' }
+    $st = Get-AudioTaskState
+    if ($st -eq 'off') { $lblMonState.Text = "Para que se ponga solo al jugar, activa el 'Modo juego automático' en la pestaña 7."; $lblMonState.ForeColor = $Warn }
+    else { $lblMonState.Text = 'Modo juego automático ACTIVO: este perfil se pone al abrir R6 y se quita al cerrarlo.'; $lblMonState.ForeColor = $Good }
+}
+function Load-MonitorUi {
+    $c = Get-MonitorCfg
+    $script:MonRows['Brightness'].Chk.Checked = [bool]$c.UseBrightness; $tbBri.Value = [math]::Min(100, [math]::Max(0, [int]$c.Brightness))
+    $script:MonRows['Contrast'].Chk.Checked = [bool]$c.UseContrast;     $tbCon.Value = [math]::Min(100, [math]::Max(0, [int]$c.Contrast))
+    $script:MonRows['Sharpness'].Chk.Checked = [bool]$c.UseSharpness;   $tbSha.Value = [math]::Min(100, [math]::Max(0, [int]$c.Sharpness))
+    $script:MonRows['Gamma'].Chk.Checked = [bool]$c.UseGamma;           $tbGam.Value = [math]::Min(160, [math]::Max(80, [int]([double]$c.Gamma * 100)))
+    $chkHz.Checked = [bool]$c.ForceMaxHz
+    Update-MonLabels
+}
+
+$btnHzMax.Add_Click({
+    $ri = Get-RefreshInfo
+    if (-not $ri) { return }
+    $r = -1; try { $r = [R6PBM.Mon]::SetRefresh($ri.Max, $true) } catch {}
+    if ($r -eq 0) { Log "  Monitor en $($ri.Max) Hz (guardado en Windows)."; Show-Msg "Listo: tu monitor quedó en $($ri.Max) Hz." }
+    else { Show-Msg "Windows no aceptó $($ri.Max) Hz. Cámbialo en Configuración > Pantalla > Pantalla avanzada > Frecuencia de actualización." 'Warning' }
+    Update-MonitorView
+})
+$btnMonTest.Add_Click({
+    if ($script:MonTest) { Stop-MonitorTest; Log '  Prueba del monitor quitada.' }
+    else { Start-MonitorTest (Get-MonitorCfgFromUi); Log '  Probando el perfil del monitor (pulsa "Quitar prueba" para volver).' }
+    Update-MonitorView
+})
+$btnGammaReset.Add_Click({ try { [void][R6PBM.Mon]::SetGamma(1.0); Log '  Gamma de la pantalla regresada a normal.' } catch {} })
+$btnMonSave.Add_Click({
+    if ($script:MonTest) { Stop-MonitorTest }
+    $c = Get-MonitorCfgFromUi
+    Save-MonitorCfg $c
+    Log "  Perfil del monitor guardado (brillo $(if ($c.UseBrightness) { "$($c.Brightness)%" } else { 'sin cambio' }), sombras $(if ($c.UseGamma) { $c.Gamma } else { 'sin cambio' }))."
+    if ((Get-AudioTaskState) -ne 'off') {
+        try { Enable-AudioAuto } catch {}
+        Show-Msg 'Perfil guardado. Se pondrá solo cada vez que abras R6 y se quitará al cerrarlo.'
+    } else {
+        Show-Msg "Perfil guardado.`n`nPara que se ponga solo al jugar, ve a la pestaña 7 y pulsa 'ACTIVAR AUTOMÁTICO'."
+    }
+    Update-MonitorView
+})
+$tpMon.Add_Enter({ Load-MonitorUi; Update-MonitorView })
+$form.Add_FormClosing({ if ($script:MonTest) { Stop-MonitorTest } })
+
 $btnPlay.Add_Click({
     if (Get-Process -Name 'RainbowSix', 'RainbowSix_Vulkan' -ErrorAction SilentlyContinue) { Show-Msg 'Rainbow Six Siege ya está abierto.'; return }
     $l = Get-R6Launcher
@@ -2396,6 +2801,7 @@ if ($TestMode) {
         'Aprendido'         = { Update-LearnedList }
         'Salidas de audio'  = { Update-OutputList }
         'Audio'             = { Update-AudioView }
+        'Monitor'           = { Load-MonitorUi; Update-MonitorView; [void](Get-MonitorCfgFromUi); [void](Get-RefreshInfo) }
         'Config. de audio'  = { [void](Get-AudioCfgFromUi); [void](Get-AudioCfg); [void](Get-DuckingOff) }
         'Pros'              = { foreach ($i in 0..($lbPros.Items.Count - 1)) { $lbPros.SelectedIndex = $i } }
         'Lanzador'          = { [void](Get-R6Launcher) }

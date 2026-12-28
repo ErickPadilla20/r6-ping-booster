@@ -20,7 +20,7 @@ $funcs = 'Convert-Sens','Set-IniKeys','Get-ProChanges','Format-Inv','Get-IniMap'
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $funcs -contains $args[0].Name }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
-$vars = '^\$(Pros|QualityMap|FilterMap|AAMap|GfxNames|AdsKeys|LearnItems|RegionNames|FallbackDataCenters|VolCs|WatcherBody|EqPresets|AspectRatios|AppVersion)$'
+$vars = '^\$(Pros|QualityMap|FilterMap|AAMap|GfxNames|AdsKeys|LearnItems|RegionNames|FallbackDataCenters|VolCs|MonCs|WatcherBody|EqPresets|AspectRatios|AppVersion)$'
 foreach ($a in $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -match $vars }) {
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -102,10 +102,18 @@ $vt = Join-Path $root 'version.txt'
 Check 'version.txt coincide con la app' ((Test-Path $vt) -and ((Get-Content $vt -Raw).Trim() -eq $AppVersion)) "app $AppVersion"
 
 # 7. Código de Windows (compila y responde en Windows real)
-$wt = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n" + $WatcherBody
+$wt = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n" + $WatcherBody
 $e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($wt, [ref]$null, [ref]$e2)
 Check 'El vigilante del modo juego no tiene errores' ($e2.Count -eq 0)
 try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop; Check 'Código de audio de Windows compila' $true } catch { Check 'Código de audio de Windows compila' $false $_.Exception.Message }
+try {
+    Add-Type -TypeDefinition $MonCs -ErrorAction Stop; Check 'Código del monitor (DDC/CI, gamma, Hz) compila' $true
+    if (-not ($IsLinux -or $IsMacOS)) {
+        $ml = [R6PBM.Mon]::List(); Write-Host "  info  monitores físicos: $($ml.Count)"
+        $rr = [R6PBM.Mon]::Refresh(); Write-Host "  info  frecuencia: $(if ($rr) { "$($rr[0]) Hz (máx $($rr[1]))" } else { 'sin pantalla' })"
+        Check 'Leer el monitor no truena aunque no haya DDC/CI' $true
+    }
+} catch { Check 'Código del monitor (DDC/CI, gamma, Hz) compila' $false $_.Exception.Message }
 foreach ($k in $EqPresets.Keys) {
     $eq = Get-EqText $k
     Check "Ecualizador '$k' es válido para Equalizer APO" (($eq -match 'Preamp: -\d') -and ($eq -match 'Filter: ON PK') -and -not ($eq -match '[^\x00-\x7F]')) $eq
