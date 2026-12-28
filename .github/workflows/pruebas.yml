@@ -1,0 +1,31 @@
+name: Pruebas en Windows
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Pruebas de la lógica (Windows PowerShell 5.1, el que trae Windows)
+        shell: powershell
+        run: .\tests\run-tests.ps1
+
+      - name: Construir la ventana completa y cada pestaña (modo prueba)
+        shell: powershell
+        env:
+          R6PB_TEST: '1'
+        run: .\R6PingBooster.ps1
+
+      - name: Análisis de errores con PSScriptAnalyzer
+        shell: powershell
+        run: |
+          Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
+          Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -SkipPublisherCheck
+          $r = Invoke-ScriptAnalyzer -Path .\R6PingBooster.ps1, .\tests\run-tests.ps1 -Severity Error
+          $r | Format-Table RuleName, Line, Message -AutoSize | Out-String -Width 300 | Write-Host
+          if ($r) { exit 1 }

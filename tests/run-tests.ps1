@@ -1,0 +1,120 @@
+﻿# Pruebas de la lógica de R6 Ping Booster (sin interfaz). Uso: powershell -File tests\run-tests.ps1
+$ErrorActionPreference = 'Stop'
+$root = Split-Path $PSScriptRoot -Parent
+$app = Join-Path $root 'R6PingBooster.ps1'
+$script:Fails = 0; $script:Passes = 0
+function Check([string]$name, [bool]$cond, $detail = '') {
+    if ($cond) { $script:Passes++; Write-Host "  OK    $name" }
+    else { $script:Fails++; Write-Host "  FALLA $name  $detail" -ForegroundColor Red }
+}
+
+Write-Host "PowerShell $($PSVersionTable.PSVersion)"
+# 1. Sintaxis
+$tok = $null; $err = $null
+$ast = [System.Management.Automation.Language.Parser]::ParseFile($app, [ref]$tok, [ref]$err)
+Check 'El script no tiene errores de sintaxis' ($err.Count -eq 0) (($err | ForEach-Object { "L$($_.Extent.StartLineNumber): $($_.Message)" }) -join '; ')
+
+# 2. Cargar funciones y datos (sin la ventana)
+$funcs = 'Convert-Sens','Set-IniKeys','Get-ProChanges','Format-Inv','Get-IniMap','Complete-Learn','Get-LearnedValue','Get-ProText',
+         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion'
+foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $funcs -contains $args[0].Name }, $false)) {
+    . ([scriptblock]::Create($f.Extent.Text))
+}
+$vars = '^\$(Pros|QualityMap|FilterMap|AAMap|GfxNames|AdsKeys|LearnItems|RegionNames|FallbackDataCenters|VolCs|WatcherBody|EqPreset|AspectRatios|AppVersion)$'
+foreach ($a in $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -match $vars }) {
+    . ([scriptblock]::Create($a.Extent.Text))
+}
+function Log($m) {}; function Save-Learned {}
+function Get-BestNative { [pscustomobject]@{ W = 1920; H = 1080; Hz = 240 } }
+function Get-StretchMode($a) { $null }
+function Get-SuggestedStretch($a) { '1620x1080' }
+$script:Learned = @{}
+
+# 3. Formato de números con Windows en español (coma decimal)
+$old = [Threading.Thread]::CurrentThread.CurrentCulture
+[Threading.Thread]::CurrentThread.CurrentCulture = 'es-MX'
+Check 'Multiplicador se escribe con punto aunque Windows use coma' ((Format-Inv '{0:F6}' 0.002) -eq '0.002000') (Format-Inv '{0:F6}' 0.002)
+[Threading.Thread]::CurrentThread.CurrentCulture = $old
+
+# 4. Conversión de sensibilidad
+$c = Convert-Sens 60 0.001 1600 800
+Check 'Spoit a 800 DPI = 60 con 0.002' ($c.Sens -eq 60 -and $c.Mult -eq 0.002) "$($c.Sens) $($c.Mult)"
+$c = Convert-Sens 12 0.02 400 800
+Check 'Shaiiko a 800 DPI = 6 con 0.02' ($c.Sens -eq 6 -and $c.Mult -eq 0.02) "$($c.Sens) $($c.Mult)"
+$c = Convert-Sens 38 0.002 800 800
+Check 'Mismo DPI no cambia nada' ($c.Sens -eq 38 -and $c.Mult -eq 0.002)
+foreach ($p in $Pros) { foreach ($d in 400, 800, 1600, 3200) {
+    $c = Convert-Sens $p.Sens $p.Mult $p.DPI $d
+    Check "$($p.Name) a $d DPI se siente igual (<2%)" ($c.Err -lt 0.02 -and $c.Sens -ge 1 -and $c.Sens -le 100) "$($c.Sens) $($c.Mult) err $($c.Err)"
+} }
+
+# 5. GameSettings.ini de ejemplo
+$tmp = Join-Path ([IO.Path]::GetTempPath()) ("r6pb-" + [guid]::NewGuid())
+New-Item -ItemType Directory $tmp | Out-Null
+$ini = Join-Path $tmp 'GameSettings.ini'
+$sample = "[DISPLAY]`r`nNVReflex=0`r`nBrightness=0.500000`r`n[DISPLAY_SETTINGS]`r`nResolutionWidth=1620`r`nResolutionHeight=1080`r`nRefreshRate=60.000000`r`nWindowMode=2`r`nAspectRatio=0`r`nVSync=1`r`nUseLetterbox=0`r`nDefaultFOV=75.000000`r`n[QUALITY]`r`nOverallQualityLevelName=High`r`n[CUSTOM_QUALITY]`r`nAntiAliasing=1`r`nGeometry=4`r`nLighting=2`r`nShadow=3`r`nTexture=3`r`nVFX=3`r`nTextureFiltering=4`r`nReflection=2`r`nAO=1`r`nLensEffects=1`r`nDOF=1`r`n[INPUT]`r`nMouseYawSensitivity=10`r`nMousePitchSensitivity=10`r`nMouseSensitivityMultiplierUnit=0.020000`r`nADSMouseUseSpecific=0`r`nADSMouseSensitivity1x=50`r`nADSMouseSensitivity2xHalf=50`r`nADSMouseSensitivity3x=50`r`nADSMouseSensitivity4x=50`r`nADSMouseSensitivity5x=50`r`nADSMouseSensitivity12x=50`r`n[ONLINE]`r`n;DataCenterHint =>`r`n; default (ping based)`r`n; GameLift-US-East-1`r`n; GameLift-US-West-2`r`n; playfab/southcentralus`r`nDataCenterHint=default`r`n"
+[IO.File]::WriteAllText($ini, $sample, (New-Object System.Text.UTF8Encoding($false)))
+
+$opts = @(Get-DataCenterOptions $ini)
+Check 'Lee las 4 regiones + default del archivo' ($opts.Count -eq 4 -and $opts -contains 'GameLift-US-East-1' -and $opts -contains 'playfab/southcentralus') ($opts -join ',')
+Check 'Nombre amigable GameLift' ((Get-DataCenterLabel 'GameLift-US-East-1') -match 'Virginia')
+Check 'Región AWS desde el valor' ((Get-AwsRegion 'GameLift-US-West-2') -eq 'us-west-2')
+[void](Set-DataCenter $ini 'GameLift-US-East-1')
+Check 'Guarda DataCenterHint' ((Get-DataCenter $ini) -eq 'GameLift-US-East-1')
+Check 'Crea copia de seguridad del .ini' (Test-Path "$ini.respaldo")
+
+# Aprender aspecto 3:2 y brillo
+$b = Get-IniMap $ini
+$t = [IO.File]::ReadAllText($ini) -replace 'AspectRatio=0', 'AspectRatio=4' -replace 'Brightness=0.500000', 'Brightness=0.600000'
+$b2 = $b.Clone()
+[IO.File]::WriteAllText($ini, ([IO.File]::ReadAllText($ini) -replace 'AspectRatio=0', 'AspectRatio=4'))
+$r = Complete-Learn ($LearnItems | Where-Object { $_.Id -eq 'aspect|3:2' }) $b (Get-IniMap $ini) 0
+Check 'Aprende relación de aspecto 3:2' ($r.Ok -and $script:Learned['aspect|3:2'].Changes[0].Value -eq '4') $r.Msg
+$b = Get-IniMap $ini
+[IO.File]::WriteAllText($ini, ([IO.File]::ReadAllText($ini) -replace 'Brightness=0.500000', 'Brightness=0.600000'))
+$r = Complete-Learn ($LearnItems | Where-Object { $_.Id -eq 'brightness' }) $b (Get-IniMap $ini) 60
+Check 'Aprende brillo con su escala' ($r.Ok -and [math]::Abs([double]$script:Learned['brightness'].Factor - 0.01) -lt 1e-9) $r.Msg
+$r = Complete-Learn ($LearnItems[0]) (Get-IniMap $ini) (Get-IniMap $ini) 0
+Check 'Avisa cuando no cambió nada' (-not $r.Ok)
+[IO.File]::WriteAllText($ini, ([IO.File]::ReadAllText($ini) -replace 'AspectRatio=4', 'AspectRatio=0'))
+
+# Aplicar Spoit a 800 DPI
+$ch = Get-ProChanges $Pros[0] 800 $true $true $true $true $true $true
+$res = Set-IniKeys $ini $ch
+$m = Get-IniMap $ini
+Check 'Aplica todos los ajustes de Spoit' ($res.Skipped.Count -eq 0) (($res.Skipped | ForEach-Object Key) -join ',')
+Check 'Sensibilidad 60 / multiplicador 0.002' ($m['INPUT|MouseYawSensitivity'] -eq '60' -and $m['INPUT|MouseSensitivityMultiplierUnit'] -eq '0.002000')
+Check 'ADS 1x = 35 y 12x = 90' ($m['INPUT|ADSMouseSensitivity1x'] -eq '35' -and $m['INPUT|ADSMouseSensitivity12x'] -eq '90')
+Check 'FOV 89' ($m['DISPLAY_SETTINGS|DefaultFOV'] -eq '89.000000')
+Check 'Resolución nativa 1920x1080 a 240 Hz (no 1620)' ($m['DISPLAY_SETTINGS|ResolutionWidth'] -eq '1920' -and $m['DISPLAY_SETTINGS|RefreshRate'] -eq '240.000000')
+Check 'Relación 3:2 aprendida aplicada' ($m['DISPLAY_SETTINGS|AspectRatio'] -eq '4')
+Check 'Brillo 60 aprendido = 0.600000' ($m['DISPLAY|Brightness'] -eq '0.600000')
+Check 'Gráficos: texturas bajas, sombras medias' ($m['CUSTOM_QUALITY|Texture'] -eq '0' -and $m['CUSTOM_QUALITY|Shadow'] -eq '1' -and $m['QUALITY|OverallQualityLevelName'] -eq 'Custom')
+Check 'Pantalla completa, sin VSync, Reflex' ($m['DISPLAY_SETTINGS|WindowMode'] -eq '0' -and $m['DISPLAY_SETTINGS|VSync'] -eq '0' -and $m['DISPLAY|NVReflex'] -eq '1')
+Check 'Comentarios de regiones intactos' ([IO.File]::ReadAllText($ini) -match '; GameLift-US-West-2')
+Check 'Saltos de línea CRLF conservados' ([IO.File]::ReadAllText($ini) -match "`r`n" -and -not ([IO.File]::ReadAllText($ini) -match "[^`r]`n"))
+foreach ($p in $Pros) { Check "Texto de $($p.Name) se genera" ((Get-ProText $p 800 $true).Length -gt 200) }
+
+# 6. Bufferbloat y versiones
+Check 'Calificación bufferbloat' ((Get-BloatGrade 3) -eq 'A+' -and (Get-BloatGrade 45) -eq 'B' -and (Get-BloatGrade 500) -eq 'F')
+Check 'Detecta versión nueva' ((Test-NewerVersion '1.7.0' '1.6.0') -and -not (Test-NewerVersion '1.6.0' '1.6.0') -and -not (Test-NewerVersion 'basura' '1.6.0'))
+$vt = Join-Path $root 'version.txt'
+Check 'version.txt coincide con la app' ((Test-Path $vt) -and ((Get-Content $vt -Raw).Trim() -eq $AppVersion)) "app $AppVersion"
+
+# 7. Código de Windows (compila y responde en Windows real)
+$wt = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n" + $WatcherBody
+$e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($wt, [ref]$null, [ref]$e2)
+Check 'El vigilante del modo juego no tiene errores' ($e2.Count -eq 0)
+try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop; Check 'Código de volumen compila' $true } catch { Check 'Código de volumen compila' $false $_.Exception.Message }
+$disp = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -match "^if \(-not \('R6PB.Disp'" } | Select-Object -First 1
+try { . ([scriptblock]::Create($disp.Extent.Text)); $modes = [R6PB.Disp]::Modes(); Check "Lee resoluciones del monitor ($($modes.Count) modos)" ('R6PB.Disp' -as [type]) } catch { Check 'Lee resoluciones del monitor' $false $_.Exception.Message }
+if ($IsLinux -or $IsMacOS) { Write-Host '  (omitido: Equalizer APO / tareas programadas solo existen en Windows)' }
+else {
+    Check 'Existe Get-ScheduledTask (modo juego automático)' ([bool](Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue))
+    Check 'Existe Get-PnpDevice (detectar mouse/audífonos)' ([bool](Get-Command Get-PnpDevice -ErrorAction SilentlyContinue))
+}
+Remove-Item $tmp -Recurse -Force
+
+Write-Host ""
+Write-Host "Resultado: $script:Passes correctas, $script:Fails fallidas"
+if ($script:Fails -gt 0) { exit 1 }

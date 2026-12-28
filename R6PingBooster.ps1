@@ -4,9 +4,10 @@
 # ==========================================================
 
 # ---------- Pedir permisos de administrador ----------
+$TestMode = ($env:R6PB_TEST -eq '1')   # usado por las pruebas automáticas (no abre la ventana)
 $id = [Security.Principal.WindowsIdentity]::GetCurrent()
 $pr = New-Object Security.Principal.WindowsPrincipal($id)
-if (-not $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
+if (-not $TestMode -and -not $pr.IsInRole([Security.Principal.WindowsBuiltInRole]::Administrator)) {
     try {
         Start-Process -FilePath 'powershell.exe' -Verb RunAs -ArgumentList @(
             '-NoProfile','-ExecutionPolicy','Bypass','-WindowStyle','Hidden','-File',"`"$PSCommandPath`"")
@@ -124,6 +125,8 @@ function Log([string]$msg) {
     $line = '[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $msg
     if ($script:LogBox) { $script:LogBox.AppendText($line + "`r`n") }
     Add-Content -Path $LogFile -Value $line -ErrorAction SilentlyContinue
+    if ($TestMode) { Write-Host $line }
+    if (Get-Command Update-Status -ErrorAction SilentlyContinue) { Update-Status }
     [System.Windows.Forms.Application]::DoEvents()
 }
 function Show-Msg([string]$text, [string]$icon = 'Information') {
@@ -131,6 +134,10 @@ function Show-Msg([string]$text, [string]$icon = 'Information') {
 }
 function Ask([string]$text) {
     return ([System.Windows.Forms.MessageBox]::Show($text, 'R6 Ping Booster', 'YesNo', 'Question') -eq 'Yes')
+}
+if ($TestMode) {
+    function Show-Msg([string]$text, [string]$icon = 'Information') { Write-Host "[MENSAJE] $text" }
+    function Ask([string]$text) { Write-Host "[PREGUNTA] $text"; return $true }
 }
 function Set-Busy([bool]$b) {
     $script:tabs.Enabled = -not $b
@@ -926,7 +933,7 @@ Filter: ON PK Fc 6000 Hz Gain 2 dB Q 1.5
 '@
 
 function Get-AudioCfg {
-    $c = [pscustomobject]@{ GameVolume = 70; UseEQ = $true }
+    $c = [pscustomobject]@{ GameVolume = 70; UseEQ = $true; Priority = $true; CloseApps = $false }
     if (Test-Path $AudioFile) { try { $c = Get-Content $AudioFile -Raw | ConvertFrom-Json } catch {} }
     return $c
 }
@@ -979,10 +986,22 @@ while ($true) {
             Set-Content (Join-Path $eapo 'config.txt') 'Include: r6-pasos.txt' -Encoding ASCII
         }
         L "R6 abierto: volumen $($cfg.GameVolume)%, ecualizador de pasos: $($cfg.UseEQ)."
+        if ($cfg.CloseApps) {
+            $bg = Get-Process -Name 'OneDrive','Dropbox','GoogleDriveFS','MEGAsync','iCloudDrive','qbittorrent','uTorrent','BitTorrent','Deluge','transmission-qt','IDMan'
+            if ($bg) { $bg | Stop-Process -Force; L ("Apps cerradas: " + (($bg.ProcessName | Select-Object -Unique) -join ', ')) }
+        }
+        $prioAt = $null
+        if ($cfg.Priority) { $prioAt = (Get-Date).AddSeconds(20) }
     } elseif (-not $running -and $inGame) {
         $inGame = $false
         Restore-Normal
         L 'R6 cerrado: audio regresado a la normalidad.'
+    }
+    if ($inGame -and $prioAt -and (Get-Date) -ge $prioAt) {
+        $prioAt = $null
+        foreach ($p in Get-Process -Name 'RainbowSix','RainbowSix_Vulkan') {
+            try { $p.PriorityClass = 'High'; L "Prioridad alta para $($p.ProcessName)." } catch { L "El anticheat no dejó cambiar la prioridad de $($p.ProcessName)." }
+        }
     }
     Start-Sleep -Seconds 3
 }
@@ -1000,7 +1019,8 @@ function Enable-AudioAuto {
     $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
     Register-ScheduledTask -TaskName $AudioTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Start-ScheduledTask -TaskName $AudioTask
-    Log "  Perfil de audio automático activado (volumen en partida $($c.GameVolume)%)."
+    $script:AudioOn = $true
+    Log "  Modo juego automático activado (volumen en partida $($c.GameVolume)%)."
 }
 function Disable-AudioAuto {
     if (Get-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue) {
@@ -1014,7 +1034,91 @@ function Disable-AudioAuto {
         try { $v = (Get-Content $st -Raw | ConvertFrom-Json).Volume; if ($null -ne $v) { [R6PBA.Vol]::Set([float]$v) } } catch {}
         Remove-Item $st -Force
     }
-    Log '  Perfil de audio automático desactivado.'
+    $script:AudioOn = $false
+    Log '  Modo juego automático desactivado.'
+}
+
+# ==========================================================
+#  EXTRAS: BUFFERBLOAT, LANZAR EL JUEGO, AJUSTES, ACTUALIZACIONES
+# ==========================================================
+
+# ---- Prueba de bufferbloat: ping en reposo vs. ping con la conexión llena ----
+function Get-BloatGrade([double]$added) {
+    if ($added -lt 5)   { return 'A+' }
+    if ($added -lt 30)  { return 'A' }
+    if ($added -lt 60)  { return 'B' }
+    if ($added -lt 200) { return 'C' }
+    if ($added -lt 400) { return 'D' }
+    return 'F'
+}
+function Test-Bufferbloat([string]$target = '1.1.1.1') {
+    $idle = Measure-Ping $target 10
+    Add-Type -AssemblyName System.Net.Http
+    $hc = New-Object System.Net.Http.HttpClient
+    $hc.Timeout = [TimeSpan]::FromSeconds(60)
+    $copies = @()
+    try {
+        for ($i = 0; $i -lt 4; $i++) {
+            $st = $hc.GetStreamAsync('https://speed.cloudflare.com/__down?bytes=250000000')
+            while (-not $st.IsCompleted) { Start-Sleep -Milliseconds 20; [System.Windows.Forms.Application]::DoEvents() }
+            if (-not $st.IsFaulted) { $copies += $st.Result.CopyToAsync([IO.Stream]::Null) }
+        }
+        if ($copies.Count -eq 0) { throw 'No se pudo iniciar la descarga de prueba.' }
+        Start-Sleep -Milliseconds 1500
+        $loaded = Measure-Ping $target 30
+    } finally {
+        $hc.Dispose()
+    }
+    if ($null -eq $idle.Avg -or $null -eq $loaded.Avg) { return $null }
+    $added = [math]::Max(0, $loaded.Avg - $idle.Avg)
+    return [pscustomobject]@{ Idle=$idle; Loaded=$loaded; Added=[math]::Round($added, 1); Grade=(Get-BloatGrade $added) }
+}
+
+# ---- Lanzar R6 desde Steam o Ubisoft Connect ----
+function Get-R6Launcher {
+    $steamPath = (Get-ItemProperty 'HKCU:\Software\Valve\Steam' -ErrorAction SilentlyContinue).SteamPath
+    if ($steamPath) {
+        $libs = @(Join-Path $steamPath 'steamapps')
+        $vdf = Join-Path $steamPath 'steamapps\libraryfolders.vdf'
+        if (Test-Path $vdf) {
+            foreach ($m in (Select-String -Path $vdf -Pattern '"path"\s+"([^"]+)"' -AllMatches).Matches) {
+                $libs += (Join-Path ($m.Groups[1].Value -replace '\\\\', '\') 'steamapps')
+            }
+        }
+        foreach ($l in $libs) {
+            if (Test-Path (Join-Path $l 'appmanifest_359550.acf')) { return [pscustomobject]@{ Name='Steam'; Uri='steam://rungameid/359550' } }
+        }
+    }
+    foreach ($root in 'HKLM:\SOFTWARE\WOW6432Node\Ubisoft\Launcher\Installs', 'HKLM:\SOFTWARE\Ubisoft\Launcher\Installs') {
+        if (-not (Test-Path $root)) { continue }
+        foreach ($k in Get-ChildItem $root -ErrorAction SilentlyContinue) {
+            $dir = (Get-ItemProperty $k.PSPath -ErrorAction SilentlyContinue).InstallDir
+            if ($dir -match 'Rainbow Six') { return [pscustomobject]@{ Name='Ubisoft Connect'; Uri="uplay://launch/$($k.PSChildName)/0" } }
+        }
+    }
+    return $null
+}
+
+# ---- Ajustes recordados de la app ----
+$SettingsFile = Join-Path $AppDir 'ajustes.json'
+function Get-AppSettings {
+    if (Test-Path $SettingsFile) { try { return (Get-Content $SettingsFile -Raw | ConvertFrom-Json) } catch {} }
+    return $null
+}
+function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
+
+# ---- Buscar actualizaciones en GitHub ----
+$AppVersion = '1.6.0'
+$RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
+function Get-LatestVersion {
+    try {
+        [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
+        $v = (Invoke-RestMethod -Uri 'https://raw.githubusercontent.com/ErickPadilla20/r6-ping-booster/main/version.txt' -TimeoutSec 4 -UseBasicParsing)
+        return ([string]$v).Trim()
+    } catch { return $null }
+}
+function Test-NewerVersion([string]$latest, [string]$current) {
+    try { return ([version]$latest -gt [version]$current) } catch { return $false }
 }
 
 # ==========================================================
@@ -1054,7 +1158,22 @@ $form.ForeColor = $Text
 $form.Font = $Font
 
 $form.Controls.Add((New-Lbl 'R6 PING BOOSTER' 16 10 400 36 $FontHead $Accent))
-$form.Controls.Add((New-Lbl 'Optimizador de red para Rainbow Six Siege  ·  todos los cambios se pueden revertir' 18 46 700 20 $FontSm $Muted))
+$form.Controls.Add((New-Lbl "Optimizador para Rainbow Six Siege  ·  v$AppVersion  ·  todo se puede revertir" 18 46 420 20 $FontSm $Muted))
+$script:lblStatus = New-Lbl '' 440 16 340 20 $FontSm $Muted
+$form.Controls.Add($script:lblStatus)
+$lblUpdate = New-Lbl '' 440 40 340 20 $FontBold $Good
+$lblUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
+$lblUpdate.Add_Click({ Start-Process $RepoUrl })
+$form.Controls.Add($lblUpdate)
+$btnPlay = New-Btn '▶  JUGAR R6' 790 16 172 46 -Primary
+$btnPlay.Font = New-Object System.Drawing.Font('Segoe UI', 12, [System.Drawing.FontStyle]::Bold)
+$form.Controls.Add($btnPlay)
+$script:AudioOn = $false
+function Update-Status {
+    if (-not $script:lblStatus) { return }
+    $aud = 'apagado'; if ($script:AudioOn) { $aud = 'ACTIVO' }
+    $script:lblStatus.Text = "Cambios aplicados: $($script:Backup.Count)  ·  Modo juego automático: $aud"
+}
 
 $script:tabs = New-Object System.Windows.Forms.TabControl
 $tabs.Location = New-Object System.Drawing.Point(12, 72)
@@ -1093,8 +1212,9 @@ $tpDiag = New-Page '1. Diagnóstico'
 $tabs.TabPages.Add($tpDiag)
 
 $btnTest = New-Btn 'Probar mi conexión' 14 14 200 38 -Primary
-$btnDns  = New-Btn 'Medir velocidad de DNS' 224 14 200 38
-$tpDiag.Controls.AddRange(@($btnTest, $btnDns))
+$btnDns  = New-Btn 'Medir velocidad de DNS' 224 14 180 38
+$btnBloat = New-Btn 'Ping con carga' 412 14 162 38
+$tpDiag.Controls.AddRange(@($btnTest, $btnDns, $btnBloat))
 
 $lv = New-Object System.Windows.Forms.ListView
 $lv.View = 'Details'; $lv.FullRowSelect = $true; $lv.GridLines = $false
@@ -1252,6 +1372,34 @@ $btnTest.Add_Click({
     }
     Log '=== Diagnóstico terminado ==='
     Set-Busy $false
+})
+
+$btnBloat.Add_Click({
+    Set-Busy $true
+    $lblVerdict.ForeColor = $Text
+    $lblVerdict.Text = "Midiendo tu ping en reposo y con la conexión llena de descargas (unos 15 s)...`nAsí se ve si tu router deja que el ping suba cuando alguien descarga o ve videos (bufferbloat)."
+    Log '=== Prueba de ping con carga (bufferbloat) ==='
+    $r = $null
+    try { $r = Test-Bufferbloat } catch { Log "  Error: $($_.Exception.Message)" }
+    Set-Busy $false
+    if (-not $r) { $lblVerdict.ForeColor = $Bad; $lblVerdict.Text = 'No se pudo completar la prueba (sin internet o el servidor de prueba no respondió).'; return }
+    foreach ($pair in @(@('Reposo (1.1.1.1)', $r.Idle), @('Con descarga llena', $r.Loaded))) {
+        $m = $pair[1]
+        $it = New-Object System.Windows.Forms.ListViewItem($pair[0])
+        [void]$it.SubItems.AddRange(@("$($m.Avg) ms", "$($m.Min)", "$($m.Max)", "$($m.Jitter) ms", "$($m.Loss)%"))
+        [void]$lv.Items.Add($it)
+    }
+    Log "  Reposo $($r.Idle.Avg) ms  ->  con carga $($r.Loaded.Avg) ms  (+$($r.Added) ms). Calificación: $($r.Grade)"
+    if ($r.Grade -in 'A+', 'A') {
+        $lblVerdict.ForeColor = $Good
+        $lblVerdict.Text = "Calificación $($r.Grade): con la conexión llena tu ping solo sube $($r.Added) ms. Tu router maneja bien el tráfico."
+    } elseif ($r.Grade -eq 'B') {
+        $lblVerdict.ForeColor = $Warn
+        $lblVerdict.Text = "Calificación B: con descargas tu ping sube $($r.Added) ms. Se nota poco, pero evita descargas grandes mientras juegas."
+    } else {
+        $lblVerdict.ForeColor = $Bad
+        $lblVerdict.Text = "Calificación $($r.Grade): cuando algo descarga, tu ping sube $($r.Added) ms. Eso causa los picos de lag.`nSolución: activa QoS / SQM ('Smart Queue') en tu router, o limita la velocidad de descargas (Steam, Windows Update, streaming) mientras juegas."
+    }
 })
 
 $btnDns.Add_Click({
@@ -1803,7 +1951,7 @@ $lbPros.SelectedIndex = 0
 # ==========================================================
 #  PESTAÑA 7: AUDIO
 # ==========================================================
-$tpAud = New-Page '7. Audio'
+$tpAud = New-Page '7. Audio/Auto'
 $tabs.TabPages.Add($tpAud)
 
 # ---- Izquierda: perfil automático ----
@@ -1811,7 +1959,7 @@ $tpAud.Controls.Add((New-Lbl 'TUS AUDÍFONOS' 14 10 300 20 $FontBold $Accent))
 $lblHs = New-Lbl '' 14 32 445 54 $FontSm $Text
 $tpAud.Controls.Add($lblHs)
 
-$tpAud.Controls.Add((New-Lbl 'PERFIL AUTOMÁTICO (se activa al abrir R6 y se quita al cerrarlo)' 14 92 445 20 $FontBold $Accent))
+$tpAud.Controls.Add((New-Lbl 'MODO JUEGO AUTOMÁTICO (al abrir R6 se activa, al cerrarlo se quita)' 14 92 445 20 $FontBold $Accent))
 $tpAud.Controls.Add((New-Lbl 'Volumen de Windows mientras juegas:' 14 118 250 20 $Font $Text))
 $lblVol = New-Lbl '70%' 404 118 55 20 $FontBold $Accent
 $tpAud.Controls.Add($lblVol)
@@ -1830,13 +1978,22 @@ $chkEq.Location = New-Object System.Drawing.Point(14, 186); $chkEq.Size = New-Ob
 $tpAud.Controls.Add($chkEq)
 $btnEapo = New-Btn 'Descargar Equalizer APO' 318 182 141 30
 $tpAud.Controls.Add($btnEapo)
-$lblEq = New-Lbl '' 14 210 445 46 $FontSm $Muted
+$lblEq = New-Lbl '' 14 210 445 30 $FontSm $Muted
 $tpAud.Controls.Add($lblEq)
+$chkAutoPrio = New-Object System.Windows.Forms.CheckBox
+$chkAutoPrio.Text = 'Subir la prioridad de R6 al abrirlo'; $chkAutoPrio.Checked = $true
+$chkAutoPrio.ForeColor = $Text; $chkAutoPrio.Font = $Font
+$chkAutoPrio.Location = New-Object System.Drawing.Point(14, 240); $chkAutoPrio.Size = New-Object System.Drawing.Size(440, 22)
+$chkAutoKill = New-Object System.Windows.Forms.CheckBox
+$chkAutoKill.Text = 'Cerrar apps de descargas/nube (OneDrive, torrents...) al abrir R6'; $chkAutoKill.Checked = $false
+$chkAutoKill.ForeColor = $Text; $chkAutoKill.Font = $Font
+$chkAutoKill.Location = New-Object System.Drawing.Point(14, 262); $chkAutoKill.Size = New-Object System.Drawing.Size(440, 22)
+$tpAud.Controls.AddRange(@($chkAutoPrio, $chkAutoKill))
 
-$btnAudOn  = New-Btn 'ACTIVAR AUTOMÁTICO' 14 262 220 42 -Primary
-$btnAudOff = New-Btn 'Desactivar' 242 262 120 42
+$btnAudOn  = New-Btn 'ACTIVAR AUTOMÁTICO' 14 290 220 40 -Primary
+$btnAudOff = New-Btn 'Desactivar' 242 290 120 40
 $tpAud.Controls.AddRange(@($btnAudOn, $btnAudOff))
-$lblAudState = New-Lbl '' 14 310 445 88 $Font $Text
+$lblAudState = New-Lbl '' 14 336 445 62 $FontSm $Text
 $tpAud.Controls.Add($lblAudState)
 
 # ---- Derecha: ajustes del juego y de Windows ----
@@ -1880,7 +2037,7 @@ $btnVolNow.Add_Click({ $v = Get-SysVolume; if ($null -ne $v) { $tbVol.Value = [m
 $btnEapo.Add_Click({ Start-Process 'https://sourceforge.net/projects/equalizerapo/' })
 $btnSoundSet.Add_Click({ Start-Process 'ms-settings:sound' })
 $btnAudOn.Add_Click({
-    $c = [pscustomobject]@{ GameVolume = $tbVol.Value; UseEQ = [bool]$chkEq.Checked }
+    $c = [pscustomobject]@{ GameVolume = $tbVol.Value; UseEQ = [bool]$chkEq.Checked; Priority = [bool]$chkAutoPrio.Checked; CloseApps = [bool]$chkAutoKill.Checked }
     Save-AudioCfg $c
     try { Enable-AudioAuto; Update-AudioView; Show-Msg "Perfil de audio activado.`n`nAl abrir R6: volumen $($c.GameVolume)%$(if ($c.UseEQ -and (Test-Eapo)) { ' + ecualizador de pasos' }).`nAl cerrarlo: todo regresa como estaba.`n`nSe activa solo cada vez que inicias sesión en Windows." }
     catch { Log "  Error activando audio: $($_.Exception.Message)"; Show-Msg "No se pudo activar: $($_.Exception.Message)" 'Error' }
@@ -1889,14 +2046,77 @@ $btnAudOff.Add_Click({ Disable-AudioAuto; Update-AudioView })
 $tpAud.Add_Enter({
     $c = Get-AudioCfg
     $tbVol.Value = [math]::Min(100, [math]::Max(5, [int]$c.GameVolume)); $chkEq.Checked = [bool]$c.UseEQ
+    if ($null -ne $c.Priority) { $chkAutoPrio.Checked = [bool]$c.Priority }
+    if ($null -ne $c.CloseApps) { $chkAutoKill.Checked = [bool]$c.CloseApps }
     Update-AudioView
 })
 
+$btnPlay.Add_Click({
+    if (Get-Process -Name 'RainbowSix', 'RainbowSix_Vulkan' -ErrorAction SilentlyContinue) { Show-Msg 'Rainbow Six Siege ya está abierto.'; return }
+    $l = Get-R6Launcher
+    if (-not $l) { Show-Msg "No encontré R6 instalado en Steam ni en Ubisoft Connect.`nÁbrelo como siempre: si activaste el modo juego automático (pestaña 7), igual se aplica."; return }
+    Log '=== Preparando partida ==='
+    Opt-Flush
+    $procs = @(Get-Process -Name $BgApps -ErrorAction SilentlyContinue)
+    if ($procs.Count -gt 0) {
+        $names = ($procs | Select-Object -ExpandProperty ProcessName -Unique) -join ', '
+        if (Ask "Antes de jugar, ¿cerrar estas apps que usan tu internet?`n`n$names") { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; Log "  Apps cerradas: $names" }
+    }
+    Log "  Abriendo R6 con $($l.Name)..."
+    Start-Process $l.Uri
+})
+
 # ---------- Arranque ----------
-$form.Add_Shown({
-    Log 'R6 Ping Booster listo. Empieza por la pestaña 1 (Diagnóstico).'
+function Restore-AppSettings {
+    $st = Get-AppSettings
+    if (-not $st) { return }
+    if ($null -ne $st.Profile -and $st.Profile -ge 0 -and $st.Profile -lt $cbProfile.Items.Count) { $cbProfile.SelectedIndex = [int]$st.Profile }
+    if ($st.Dpi) { $txtDpi.Text = [string]$st.Dpi }
+    if ($null -ne $st.Adapt) { $chkAdapt.Checked = [bool]$st.Adapt }
+    if ($null -ne $st.Pro -and $st.Pro -ge 0 -and $st.Pro -lt $lbPros.Items.Count) { $lbPros.SelectedIndex = [int]$st.Pro }
+}
+function Start-App {
+    Log "R6 Ping Booster v$AppVersion listo. Empieza por la pestaña 1 (Diagnóstico) o pulsa JUGAR R6."
     if ($script:Backup.Count -gt 0) { Log "Hay $($script:Backup.Count) cambios aplicados anteriormente (se pueden restaurar)." }
     Refresh-Profiles
+    Restore-AppSettings
+    $script:AudioOn = ((Get-AudioTaskState) -ne 'off')
+    Update-Status
+    $latest = Get-LatestVersion
+    if ($latest -and (Test-NewerVersion $latest $AppVersion)) {
+        $lblUpdate.Text = "Nueva versión $latest disponible (clic para descargar)"
+        Log "  Hay una versión nueva ($latest) en $RepoUrl"
+    }
+}
+$form.Add_Shown({ Start-App })
+$form.Add_FormClosing({
+    $timer.Stop()
+    Save-AppSettings ([pscustomobject]@{ Pro = $lbPros.SelectedIndex; Dpi = $txtDpi.Text; Adapt = $chkAdapt.Checked; Profile = $cbProfile.SelectedIndex })
 })
-$form.Add_FormClosing({ $timer.Stop() })
+
+if ($TestMode) {
+    # Prueba automática: construye toda la ventana y ejecuta cada pantalla sin mostrarla.
+    $errs = @()
+    $steps = [ordered]@{
+        'Arranque'          = { Start-App }
+        'Resolución'        = { Update-ResList }
+        'Mouse'             = { $script:Mice = @(Get-MyMice); Update-MouseView }
+        'Aprendido'         = { Update-LearnedList }
+        'Audio'             = { Update-AudioView }
+        'Pros'              = { foreach ($i in 0..($lbPros.Items.Count - 1)) { $lbPros.SelectedIndex = $i } }
+        'Lanzador'          = { [void](Get-R6Launcher) }
+        'Volumen'           = { [void](Get-SysVolume) }
+        'Audífonos'         = { [void](Get-Headsets) }
+        'Pestañas'          = { foreach ($i in 0..($tabs.TabPages.Count - 1)) { $tabs.SelectedIndex = $i } }
+        'Guardar ajustes'   = { Save-AppSettings ([pscustomobject]@{ Pro = 0; Dpi = '800'; Adapt = $true; Profile = -1 }); [void](Get-AppSettings) }
+    }
+    foreach ($k in $steps.Keys) {
+        try { & $steps[$k]; Write-Host "OK  $k" } catch { $errs += "$k -> $($_.Exception.Message)"; Write-Host "ERROR  $k -> $($_.Exception.Message)" }
+    }
+    Write-Host "Pestañas creadas: $($tabs.TabPages.Count) ($((@($tabs.TabPages | ForEach-Object { $_.Text })) -join ' | '))"
+    $form.Dispose()
+    if ($errs.Count -gt 0) { exit 1 }
+    Write-Host 'PRUEBA DE LA VENTANA: OK'
+    exit 0
+}
 [void]$form.ShowDialog()
