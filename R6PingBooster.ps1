@@ -2673,7 +2673,7 @@ $tbVol.Minimum = 5; $tbVol.Maximum = 100; $tbVol.TickFrequency = 10; $tbVol.Valu
 $tbVol.Location = New-Object System.Drawing.Point(10, 142); $tbVol.Size = New-Object System.Drawing.Size(300, 40)
 $tbVol.BackColor = $Panel
 $tpAud.Controls.Add($tbVol)
-$btnVolNow = New-Btn 'Usar mi volumen actual' 318 142 141 28
+$btnVolNow = New-Btn 'Usar el actual' 318 142 141 28
 $tpAud.Controls.Add($btnVolNow)
 
 $tpAud.Controls.Add((New-Lbl 'Bajar música/navegador durante la partida al:' 14 184 300 20 $Font $Text))
@@ -2682,7 +2682,10 @@ $numOthers.Minimum = 0; $numOthers.Maximum = 100; $numOthers.Increment = 10; $nu
 $numOthers.Location = New-Object System.Drawing.Point(318, 182); $numOthers.Size = New-Object System.Drawing.Size(60, 24)
 $numOthers.BackColor = $Panel2; $numOthers.ForeColor = $Text
 $tpAud.Controls.Add($numOthers)
-$tpAud.Controls.Add((New-Lbl '% (100 = no tocar; Discord nunca se baja)' 382 180 80 30 $FontSm $Muted))
+$tipAud = New-Object System.Windows.Forms.ToolTip
+$tipAud.SetToolTip($numOthers, '100 = no tocarlas. Discord, TeamSpeak y el juego nunca se bajan.')
+$lblOthersPct = New-Lbl '%' 382 184 20 20 $Font $Text
+$tpAud.Controls.Add($lblOthersPct)
 
 function New-AudChk($caption, $y, $checked) {
     $c = New-Object System.Windows.Forms.CheckBox
@@ -3068,7 +3071,7 @@ function Update-ProfileLists([string]$select) {
     $script:MonLoading = $true
     $cbProf.Items.Clear(); $cbGameProf.Items.Clear(); $cbAfterProf.Items.Clear()
     [void]$cbGameProf.Items.Add('No cambiar el monitor')
-    [void]$cbAfterProf.Items.Add('Regresar como estaba')
+    [void]$cbAfterProf.Items.Add('Como estaba')
     foreach ($p in @($script:MonCfg.Profiles)) { [void]$cbProf.Items.Add($p.Name); [void]$cbGameProf.Items.Add($p.Name); [void]$cbAfterProf.Items.Add($p.Name) }
     $g = 0; if ($script:MonCfg.Enabled) { $g = $cbGameProf.Items.IndexOf([string]$script:MonCfg.GameProfile); if ($g -lt 1) { $g = 1 } }
     if ($g -ge $cbGameProf.Items.Count) { $g = 0 }
@@ -3353,6 +3356,31 @@ $form.Add_FormClosing({
     $timer.Stop()
     Save-AppSettings ([pscustomobject]@{ Pro = $lbPros.SelectedIndex; Dpi = $txtDpi.Text; Adapt = $chkAdapt.Checked; Profile = $cbProfile.SelectedIndex })
 })
+
+# Listas desplegables oscuras (Windows las pinta blancas aunque se les cambie el color)
+function Set-DarkCombos($root) {
+    foreach ($c in $root.Controls) {
+        if ($c -is [System.Windows.Forms.ComboBox]) {
+            $c.DrawMode = 'OwnerDrawFixed'
+            $c.Add_DrawItem({
+                param($s, $e)
+                $sel = (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0) -and (($e.State -band [System.Windows.Forms.DrawItemState]::ComboBoxEdit) -eq 0)
+                $bgc = $Panel2; $fgc = $Text
+                if ($sel) { $bgc = $Accent; $fgc = [System.Drawing.Color]::Black }
+                if (-not $s.Enabled) { $fgc = $Muted }
+                $br = New-Object System.Drawing.SolidBrush $bgc
+                $e.Graphics.FillRectangle($br, $e.Bounds); $br.Dispose()
+                if ($e.Index -ge 0) {
+                    $flags = [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis
+                    [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$s.Items[$e.Index], $s.Font, $e.Bounds, $fgc, $flags)
+                }
+            })
+        }
+        if ($c.HasChildren) { Set-DarkCombos $c }
+    }
+}
+Set-DarkCombos $form
+foreach ($n in @($numOthers)) { $n.BackColor = $Panel2; $n.ForeColor = $Text; $n.BorderStyle = 'FixedSingle' }
 
 # Escalado de Windows (125 %, 150 %...): agranda posiciones y tamaños igual que las letras para que nada se encime
 $form.AutoScaleDimensions = New-Object System.Drawing.SizeF(96, 96)
