@@ -1112,8 +1112,13 @@ function Start-EqTest([string]$preset) {
     return $true
 }
 function Stop-EqTest {
+    $cfg = Join-Path $EapoDir 'config.txt'
     $bak = Join-Path $EapoDir 'config-antes-prueba.txt'
-    if (Test-Path $bak) { Move-Item $bak (Join-Path $EapoDir 'config.txt') -Force }
+    if (Test-Path $bak) { Move-Item $bak $cfg -Force }
+    # Si aun así quedó el ecualizador de la app (por ejemplo, una prueba anterior que no se quitó), se quita
+    if ((Test-Path $cfg) -and ((Get-Content $cfg -Raw) -match 'r6-pasos\.txt') -and -not (Test-Path (Join-Path $EapoDir 'config-antes-r6.txt'))) {
+        Set-Content $cfg '# Sin ecualizador (R6 Ping Booster quitó su prueba)' -Encoding ASCII
+    }
 }
 
 $WatcherBody = @'
@@ -1431,23 +1436,34 @@ function Invoke-MonProfile($p, [string]$filter) {
     $prev = @()
     $didBright = $false
     foreach ($m in @(Get-MonTargets $filter)) {
+        # 1) Leer TODO lo que se va a tocar antes de cambiar nada (el modo de imagen puede reiniciar el brillo)
+        $plan = @()
         foreach ($k in $MonRawCodes.Keys) {
             if (-not $p."Use$k") { continue }
             $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $MonRawCodes[$k]) } catch {}
-            if ($g) {
-                $prev += [pscustomobject]@{ Index = $m.Index; Code = $MonRawCodes[$k]; Val = $g[0] }
-                try { [void][R6PBM.Mon]::Set($m.Index, $MonRawCodes[$k], [int]$p.$k) } catch {}
-                Start-Sleep -Milliseconds 300
-            }
+            if ($g) { $plan += [pscustomobject]@{ Key = $k; Code = $MonRawCodes[$k]; Cur = $g[0]; Want = [int]$p.$k; Raw = $true } }
         }
         foreach ($k in $MonPctCodes.Keys) {
             if ($k -in 'Red', 'Green', 'Blue') { if (-not $p.UseRGB) { continue } } elseif (-not $p."Use$k") { continue }
             $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $MonPctCodes[$k]) } catch {}
             if ($g -and $g[1] -gt 0) {
-                $prev += [pscustomobject]@{ Index = $m.Index; Code = $MonPctCodes[$k]; Val = $g[0] }
                 $pct = [math]::Min(100, [math]::Max(0, [int]$p.$k))
-                try { if ([R6PBM.Mon]::Set($m.Index, $MonPctCodes[$k], [int][math]::Round($g[1] * $pct / 100.0)) -and $k -eq 'Brightness') { $didBright = $true } } catch {}
+                $plan += [pscustomobject]@{ Key = $k; Code = $MonPctCodes[$k]; Cur = $g[0]; Want = [int][math]::Round($g[1] * $pct / 100.0); Raw = $false }
             }
+        }
+        foreach ($x in $plan) { $prev += [pscustomobject]@{ Index = $m.Index; Code = $x.Code; Val = $x.Cur } }
+        # 2) Poner: primero modo y temperatura (con espera), luego lo demás
+        $modeChanged = $false
+        foreach ($x in @($plan | Where-Object { $_.Raw })) {
+            if ($x.Cur -eq $x.Want) { continue }
+            try { [void][R6PBM.Mon]::Set($m.Index, $x.Code, $x.Want) } catch {}
+            $modeChanged = $true
+            Start-Sleep -Milliseconds 700
+        }
+        foreach ($x in @($plan | Where-Object { -not $_.Raw })) {
+            if (-not $modeChanged -and $x.Cur -eq $x.Want) { if ($x.Key -eq 'Brightness') { $didBright = $true }; continue }
+            try { if ([R6PBM.Mon]::Set($m.Index, $x.Code, $x.Want) -and $x.Key -eq 'Brightness') { $didBright = $true } } catch {}
+            Start-Sleep -Milliseconds 80
         }
     }
     if ($p.UseBrightness -and -not $didBright) {
@@ -1461,7 +1477,13 @@ function Invoke-MonProfile($p, [string]$filter) {
     }
     return , $prev
 }
+# Regresa valores guardados. Solo reenvía los que cambiaron (volver a mandar el mismo modo de imagen
+# reinicia el brillo y los colores en muchos monitores), espera entre órdenes porque los monitores
+# ignoran las que llegan muy seguidas, y comprueba leyendo de nuevo; reintenta hasta 3 veces.
+# Deja en $script:MonUndoFailed lo que el monitor no quiso regresar.
 function Undo-MonProfile($prev) {
+    $script:MonUndoFailed = @()
+    $todo = @()
     foreach ($x in @($prev)) {
         if ($null -eq $x) { continue }
         if ($x.Code -eq 'WMI') {
@@ -1469,9 +1491,39 @@ function Undo-MonProfile($prev) {
             if ($wm) { try { Invoke-CimMethod -InputObject $wm -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]0; Brightness = [byte]([int]$x.Val) } | Out-Null } catch {} }
             continue
         }
-        try { [void][R6PBM.Mon]::Set([int]$x.Index, [int]$x.Code, [int]$x.Val) } catch {}
-        if ([int]$x.Code -in 0xDC, 0x14) { Start-Sleep -Milliseconds 300 }
+        $todo += $x
     }
+    # Primero modo de imagen y temperatura, después lo demás
+    $raw = @($todo | Where-Object { [int]$_.Code -in 0xDC, 0x14 })
+    $pct = @($todo | Where-Object { [int]$_.Code -notin 0xDC, 0x14 })
+    for ($try = 1; $try -le 3; $try++) {
+        $pending = @()
+        foreach ($group in @(, $raw) + @(, $pct)) {
+            $changedRaw = $false
+            foreach ($x in $group) {
+                $g = $null; try { $g = [R6PBM.Mon]::Get([int]$x.Index, [int]$x.Code) } catch {}
+                if ($g -and $g[0] -eq [int]$x.Val) { continue }
+                try { [void][R6PBM.Mon]::Set([int]$x.Index, [int]$x.Code, [int]$x.Val) } catch {}
+                if ([int]$x.Code -in 0xDC, 0x14) { $changedRaw = $true; Start-Sleep -Milliseconds 700 } else { Start-Sleep -Milliseconds (80 * $try) }
+                $pending += $x
+            }
+            if ($changedRaw) { Start-Sleep -Milliseconds 500 }
+        }
+        if ($pending.Count -eq 0) { return }
+        Start-Sleep -Milliseconds (250 * $try)
+        $bad = @()
+        foreach ($x in $pending) {
+            $g = $null; try { $g = [R6PBM.Mon]::Get([int]$x.Index, [int]$x.Code) } catch {}
+            if (-not $g -or $g[0] -ne [int]$x.Val) { $bad += $x }
+        }
+        if ($bad.Count -eq 0) { return }
+        $raw = @($bad | Where-Object { [int]$_.Code -in 0xDC, 0x14 })
+        $pct = @($bad | Where-Object { [int]$_.Code -notin 0xDC, 0x14 })
+        if ($try -eq 3) { $script:MonUndoFailed = $bad }
+    }
+}
+function Get-MonCodeName($code) {
+    switch ([int]$code) { 0x10 { 'brillo' } 0x12 { 'contraste' } 0x87 { 'nitidez' } 0x16 { 'rojo' } 0x18 { 'verde' } 0x1A { 'azul' } 0xDC { 'modo de imagen' } 0x14 { 'temperatura' } default { ('0x{0:X2}' -f [int]$code) } }
 }
 function Find-MonProfile($cfg, [string]$name) {
     foreach ($p in @($cfg.Profiles)) { if ($p.Name -eq $name) { return $p } }
@@ -1638,8 +1690,10 @@ function Get-MonSnapshot([string]$filter) {
 # Regresa una foto. Ubica cada monitor por su nombre por si Windows cambió el orden.
 function Restore-MonSnapshot($snap, [bool]$persistHz = $true, $onlyCode = $null) {
     if (-not $snap) { return 0 }
-    $byName = @{}
-    foreach ($m in @(Get-Monitors)) { if (-not $byName.ContainsKey($m.Name)) { $byName[$m.Name] = $m.Index } }
+    # Ubica el monitor por nombre solo si el nombre es único (muchos se llaman "Monitor PnP genérico")
+    $byName = @{}; $dup = @{}
+    foreach ($m in @(Get-Monitors)) { if ($byName.ContainsKey($m.Name)) { $dup[$m.Name] = $true } else { $byName[$m.Name] = $m.Index } }
+    foreach ($n in @($dup.Keys)) { $byName.Remove($n) }
     $list = @()
     foreach ($v in @($snap.Values)) {
         if ($null -ne $onlyCode -and $v.Code -ne $onlyCode) { continue }
@@ -1649,8 +1703,15 @@ function Restore-MonSnapshot($snap, [bool]$persistHz = $true, $onlyCode = $null)
     Undo-MonProfile $list
     if ($null -eq $onlyCode) {
         $okRamp = $false
-        if ($snap.Ramp -and @($snap.Ramp).Count -eq 768) { try { $okRamp = [R6PBM.Mon]::SetRamp([uint16[]]@($snap.Ramp | ForEach-Object { [uint16]$_ })) } catch {} }
+        if ($snap.Ramp -and @($snap.Ramp).Count -eq 768) {
+            # Si la foto tenía la gamma aclarada por un error anterior, se regresa a la normal
+            $mid = [int]@($snap.Ramp)[128]
+            if ($mid -gt 36000) { try { $okRamp = [R6PBM.Mon]::SetGamma(1.0) } catch {} }
+            else { try { $okRamp = [R6PBM.Mon]::SetRamp([uint16[]]@($snap.Ramp | ForEach-Object { [uint16]$_ })) } catch {} }
+        }
         if (-not $okRamp) { try { [void][R6PBM.Mon]::SetGamma(1.0) } catch {} }
+        Start-Sleep -Milliseconds 100
+        try { $now = [R6PBM.Mon]::GetRamp(); if ($now -and [int]$now[128] -gt 36000) { [void][R6PBM.Mon]::SetGamma(1.0) } } catch {}
         if ($snap.Hz) { $ri = Get-RefreshInfo; if ($ri -and $ri.Hz -ne [int]$snap.Hz) { try { [void][R6PBM.Mon]::SetRefresh([int]$snap.Hz, $persistHz) } catch {} } }
     }
     return $list.Count
@@ -1661,11 +1722,34 @@ function Get-MonOriginal {
 }
 function Save-MonOriginal($snap) { $snap | ConvertTo-Json -Depth 5 -Compress | Set-Content -Path $MonOrigFile -Encoding UTF8 }
 # Restablecer de fábrica por DDC/CI (código 0x04): regresa TODO el menú del monitor a como vino.
-function Reset-MonFactory([string]$filter) {
+# 0x04 = todo de fábrica, 0x05 = brillo y contraste de fábrica, 0x08 = colores de fábrica
+function Reset-MonFactory([string]$filter, [int]$code = 0x04) {
     $n = 0
-    foreach ($m in @(Get-MonTargets $filter)) { try { if ([R6PBM.Mon]::Set($m.Index, 0x04, 1)) { $n++ } } catch {} }
-    try { [void][R6PBM.Mon]::SetGamma(1.0) } catch {}
+    foreach ($m in @(Get-MonTargets $filter)) { try { if ([R6PBM.Mon]::Set($m.Index, $code, 1)) { $n++ } } catch {}; Start-Sleep -Milliseconds 200 }
+    if ($code -eq 0x04) { try { [void][R6PBM.Mon]::SetGamma(1.0) } catch {} }
     return $n
+}
+# Foto de "antes del último cambio"
+$MonLastFile = Join-Path $AppDir 'monitor-antes.json'
+function Save-MonLast([string]$filter) {
+    $snap = Get-MonSnapshot $filter
+    $snap | ConvertTo-Json -Depth 5 -Compress | Set-Content -Path $MonLastFile -Encoding UTF8
+    return $snap
+}
+function Get-MonLast { if (Test-Path $MonLastFile) { try { return (Get-Content $MonLastFile -Raw | ConvertFrom-Json) } catch {} }; return $null }
+# Compara el monitor con una foto: lista de "brillo 50 ✔" / "brillo 80 (debía ser 50) ✖"
+function Compare-MonSnapshot($snap) {
+    $ok = @(); $bad = @()
+    $byName = @{}; $dup = @{}
+    foreach ($m in @(Get-Monitors)) { if ($byName.ContainsKey($m.Name)) { $dup[$m.Name] = $true } else { $byName[$m.Name] = $m.Index } }
+    foreach ($v in @($snap.Values)) {
+        if ($v.Code -eq 'WMI') { continue }
+        $ix = [int]$v.Index; if ($v.Name -and $byName.ContainsKey([string]$v.Name) -and -not $dup.ContainsKey([string]$v.Name)) { $ix = $byName[[string]$v.Name] }
+        $g = $null; try { $g = [R6PBM.Mon]::Get($ix, [int]$v.Code) } catch {}
+        $n = Get-MonCodeName $v.Code
+        if ($g -and $g[0] -eq [int]$v.Val) { $ok += "$n $($v.Val)" } else { $bad += "$n $(if ($g) { $g[0] } else { '?' }) (debía ser $($v.Val))" }
+    }
+    return [pscustomobject]@{ Ok = $ok; Bad = $bad }
 }
 # Pone un solo ajuste del perfil (para la vista en vivo). Si está desmarcado, regresa ese ajuste a la foto.
 function Set-MonOne([string]$key, $p, [string]$filter, $snap) {
@@ -1802,7 +1886,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.10.0'
+$AppVersion = '1.10.1'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -2966,7 +3050,7 @@ $chkLive.Location = New-Object System.Drawing.Point(10, 8); $chkLive.Size = New-
 $cardAct.Controls.Add($chkLive)
 $tipMon.SetToolTip($chkLive, 'Mientras está activo, cada cambio se ve al instante en tu monitor. Al apagarlo regresa como estaba.')
 $btnMonApply  = New-SmallBtn $cardAct 'Aplicar perfil' 136 8 118 30
-$btnMonRevert = New-SmallBtn $cardAct '↺ Regresar a como estaba' 260 8 200 30
+$btnMonRevert = New-SmallBtn $cardAct '↺ Regresar a como estaba ▾' 260 8 200 30
 $btnMonRevert.BackColor = [System.Drawing.Color]::FromArgb(70, 75, 92)
 $btnMonSave   = New-SmallBtn $cardAct 'GUARDAR PERFILES' 466 8 160 30 -Primary
 $cardAct.Controls.Add((New-Lbl 'Al abrir R6:' 636 4 80 18 $FontSm $Muted))
@@ -2982,7 +3066,7 @@ $lnkFactory = New-Object System.Windows.Forms.LinkLabel
 $lnkFactory.Text = 'Valores de fábrica'; $lnkFactory.LinkColor = $Bad; $lnkFactory.ActiveLinkColor = $Text; $lnkFactory.Font = $FontSm
 $lnkFactory.Location = New-Object System.Drawing.Point(736, 44); $lnkFactory.Size = New-Object System.Drawing.Size(178, 18); $lnkFactory.TextAlign = 'TopRight'
 $cardAct.Controls.AddRange(@($lnkTips, $lnkFactory))
-$tipMon.SetToolTip($btnMonRevert, 'Regresa brillo, contraste, colores, modo, gamma y Hz a como estaban la primera vez que abriste esta pestaña.')
+$tipMon.SetToolTip($btnMonRevert, 'Deshacer el último cambio, regresar a como estaba la primera vez, o valores de fábrica.')
 $tipMon.SetToolTip($lnkFactory, 'Pide al monitor regresar TODO su menú a como vino de fábrica (DDC/CI).')
 $tipMon.SetToolTip($btnMonApply, 'Deja puesto el perfil elegido (por ejemplo "Escritorio").')
 
@@ -3122,7 +3206,11 @@ function Initialize-MonitorTab([bool]$rescan, [bool]$reload = $true) {
         $script:MonLoading = $false
         $script:MonSup = Get-MonSupport (Get-MonFilter)
         # Primera vez: guarda cómo estaba el monitor antes de que la app lo toque
-        if (-not (Get-MonOriginal)) { Save-MonOriginal (Get-MonSnapshot '*'); Log '  Se guardó cómo está tu monitor ahora (para "Regresar a como estaba").' }
+        $o = Get-MonOriginal
+        if (-not $o) { Save-MonOriginal (Get-MonSnapshot '*'); Log '  Se guardó cómo está tu monitor ahora (para "Regresar a como estaba").' }
+        elseif ($script:MonSup.Ddc -and @($o.Values | Where-Object { $_.Code -ne 'WMI' }).Count -eq 0) {
+            Log "  La foto de 'como estaba' no tiene valores del monitor. Ajústalo a tu gusto y usa 'Regresar ▾ > Guardar cómo está AHORA'."
+        }
     }
     Update-MonSupportView
     $sel = ''; $cur = Get-CurrentMonProfile; if ($cur) { $sel = $cur.Name } else { $sel = [string]$script:MonCfg.GameProfile }
@@ -3161,16 +3249,32 @@ function Mark-MonDirty([string]$key) {
 }
 function Stop-MonLive([bool]$restore) {
     if (-not $script:MonLive) { return }
-    $snap = $script:MonLive; $script:MonLive = $null; $monLiveTimer.Stop()
-    if ($restore) { [void](Restore-MonSnapshot $snap $false) }
+    $snap = $script:MonLive; $script:MonLive = $null; $monLiveTimer.Stop(); $script:MonDirty = @{}
     $script:MonLoading = $true; $chkLive.Checked = $false; $script:MonLoading = $false
+    if ($restore) {
+        $tpMon.Cursor = 'WaitCursor'
+        Set-MonStatus 'Regresando tu monitor a como estaba...' $Text
+        [System.Windows.Forms.Application]::DoEvents()
+        Start-Sleep -Milliseconds 400
+        [void](Restore-MonSnapshot $snap $false)
+        $tpMon.Cursor = 'Default'
+        $failed = @($script:MonUndoFailed)
+        if ($failed.Count -gt 0) {
+            $names = ($failed | ForEach-Object { Get-MonCodeName $_.Code } | Select-Object -Unique) -join ', '
+            Log "  Tu monitor no quiso regresar: $names."
+            Set-MonStatus "Tu monitor no quiso regresar: $names. Usa 'Regresar a como estaba' o 'Valores de fábrica'." $Bad
+            return
+        }
+        Set-MonStatus 'Listo: tu monitor regresó a como estaba ✔' $Good
+        return
+    }
     Update-MonAutoText
 }
 $chkLive.Add_CheckedChanged({
     if ($script:MonLoading) { return }
     if ($chkLive.Checked) {
         $tpMon.Cursor = 'WaitCursor'
-        $script:MonLive = Get-MonSnapshot (Get-MonFilter)
+        $script:MonLive = Save-MonLast (Get-MonFilter)
         $tpMon.Cursor = 'Default'
         foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Gamma', 'RGB', 'Mode', 'Preset', 'Hz') { $script:MonDirty[$k] = $true }
         $monLiveTimer.Start()
@@ -3273,30 +3377,73 @@ $btnMonApply.Add_Click({
     $p = Read-MonProfileUi
     if (-not $p) { return }
     Stop-MonLive $false
-    $tpMon.Cursor = 'WaitCursor'; Invoke-MonProfileNow $p (Get-MonFilter); $tpMon.Cursor = 'Default'
+    $tpMon.Cursor = 'WaitCursor'; [void](Save-MonLast (Get-MonFilter)); Invoke-MonProfileNow $p (Get-MonFilter); $tpMon.Cursor = 'Default'
     Log "  Perfil '$($p.Name)' aplicado al monitor."
     Set-MonStatus "Perfil '$($p.Name)' aplicado. Para deshacerlo: Regresar a como estaba." $Good
 })
-$btnMonRevert.Add_Click({
+function Invoke-MonRestore($snap, [string]$label) {
     Stop-MonLive $false
-    $orig = Get-MonOriginal
-    if (-not $orig) { Show-Msg 'Todavía no hay una foto de cómo estaba tu monitor.'; return }
+    if (-not $snap) { Show-Msg "Todavía no hay una foto de '$label'."; return }
     $tpMon.Cursor = 'WaitCursor'
-    $n = Restore-MonSnapshot $orig $true
+    Set-MonStatus "Regresando tu monitor ($label)..." $Text; [System.Windows.Forms.Application]::DoEvents()
+    [void](Restore-MonSnapshot $snap $true)
+    Start-Sleep -Milliseconds 300
+    $cmp = Compare-MonSnapshot $snap
     $tpMon.Cursor = 'Default'
-    Log "  Monitor regresado a como estaba el $($orig.Taken) ($n ajustes + gamma + Hz)."
-    Set-MonStatus "Listo: monitor como estaba el $($orig.Taken)." $Good
-    Update-MonSupportView
-})
-$lnkFactory.Add_LinkClicked({
-    if (-not (Ask "Esto le pide a tu monitor regresar TODO su menú a como vino de fábrica (brillo, colores, Black eQualizer, overdrive...).`nSolo funciona si tu monitor tiene DDC/CI.`n`n¿Continuar?")) { return }
-    Stop-MonLive $false
-    $n = Reset-MonFactory (Get-MonFilter)
-    if ($n -gt 0) { Log "  Valores de fábrica aplicados a $n monitor(es)."; Set-MonStatus 'Monitor en valores de fábrica.' $Good }
-    else { Show-Msg 'Tu monitor no aceptó el comando. Usa la opción "Restablecer / Reset" en el menú del propio monitor.' 'Warning' }
-    Start-Sleep -Milliseconds 800
+    $nVals = @($snap.Values | Where-Object { $_.Code -ne 'WMI' }).Count
+    if ($nVals -eq 0) {
+        Set-MonStatus "Gamma y Hz regresados. La foto '$label' no tiene valores del monitor (no respondía por DDC/CI cuando se tomó)." $Warn
+        Log "  Regresado ($label): solo gamma y Hz; la foto no tenía valores del monitor."
+    } elseif ($cmp.Bad.Count -gt 0) {
+        Set-MonStatus "No regresó todo: $($cmp.Bad -join ', '). Prueba 'Restablecer de fábrica'." $Bad
+        Log "  Regresado ($label) con fallas. Bien: $($cmp.Ok -join ', '). Mal: $($cmp.Bad -join ', ')."
+    } else {
+        Set-MonStatus "Listo ($label) ✔  $($cmp.Ok -join ', '), gamma normal." $Good
+        Log "  Monitor regresado ($label): $($cmp.Ok -join ', ')."
+    }
     $script:MonSup = Get-MonSupport (Get-MonFilter); Update-MonSupportView
+}
+function Invoke-MonFactory([int]$code, [string]$what) {
+    if (-not (Ask "Se le pedirá a tu monitor regresar $what a como vino de fábrica (por DDC/CI).`n`n¿Continuar?")) { return }
+    Stop-MonLive $false
+    $tpMon.Cursor = 'WaitCursor'
+    [void](Save-MonLast (Get-MonFilter))
+    $n = Reset-MonFactory (Get-MonFilter) $code
+    Start-Sleep -Milliseconds 800
+    $tpMon.Cursor = 'Default'
+    if ($n -gt 0) { Log "  Fábrica ($what) en $n monitor(es)."; Set-MonStatus "Listo: $what de fábrica ✔ (se puede deshacer con 'Deshacer el último cambio')." $Good }
+    else { Show-Msg 'Tu monitor no aceptó el comando. Usa la opción "Restablecer / Reset" en el menú del propio monitor.' 'Warning' }
+    $script:MonSup = Get-MonSupport (Get-MonFilter); Update-MonSupportView
+}
+$menuRevert = New-Object System.Windows.Forms.ContextMenuStrip
+$menuRevert.BackColor = $Panel2; $menuRevert.ForeColor = $Text; $menuRevert.ShowImageMargin = $false; $menuRevert.Font = $Font
+function Add-MenuItem([string]$caption, [scriptblock]$action, [bool]$enabled = $true) {
+    $it = New-Object System.Windows.Forms.ToolStripMenuItem($caption)
+    $it.ForeColor = $Text; $it.BackColor = $Panel2; $it.Enabled = $enabled
+    $it.Add_Click($action)
+    [void]$menuRevert.Items.Add($it)
+}
+$btnMonRevert.Add_Click({
+    $menuRevert.Items.Clear()
+    $last = Get-MonLast; $orig = Get-MonOriginal
+    $lastTxt = 'no hay'; if ($last) { $lastTxt = $last.Taken }
+    $origTxt = 'no hay'; if ($orig) { $origTxt = "$($orig.Taken), $(@($orig.Values | Where-Object { $_.Code -ne 'WMI' }).Count) valores" }
+    Add-MenuItem "↺  Deshacer el último cambio  ($lastTxt)" { Invoke-MonRestore (Get-MonLast) 'antes del último cambio' } ([bool]$last)
+    Add-MenuItem "↺  Como estaba la primera vez  ($origTxt)" { Invoke-MonRestore (Get-MonOriginal) 'como estaba la primera vez' } ([bool]$orig)
+    [void]$menuRevert.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    Add-MenuItem '★  Guardar cómo está AHORA como "como estaba"' {
+        $tpMon.Cursor = 'WaitCursor'; $s2 = Get-MonSnapshot '*'; Save-MonOriginal $s2; $tpMon.Cursor = 'Default'
+        Log "  Nueva foto de 'como estaba' guardada ($(@($s2.Values).Count) valores)."
+        Set-MonStatus "Guardado: así quedará tu monitor cuando pulses 'Como estaba la primera vez'." $Good
+    }
+    Add-MenuItem '☀  Quitar el aclarado de sombras (gamma normal)' { try { [void][R6PBM.Mon]::SetGamma(1.0); Set-MonStatus 'Gamma normal ✔' $Good; Log '  Gamma regresada a normal.' } catch {} }
+    [void]$menuRevert.Items.Add((New-Object System.Windows.Forms.ToolStripSeparator))
+    Add-MenuItem '⚙  Brillo y contraste de fábrica' { Invoke-MonFactory 0x05 'el brillo y el contraste' }
+    Add-MenuItem '⚙  Colores de fábrica' { Invoke-MonFactory 0x08 'los colores' }
+    Add-MenuItem '⚙  TODO el monitor de fábrica' { Invoke-MonFactory 0x04 'TODO su menú (brillo, colores, Black eQualizer, overdrive...)' }
+    $menuRevert.Show($btnMonRevert, (New-Object System.Drawing.Point(0, $btnMonRevert.Height)))
 })
+$lnkFactory.Add_LinkClicked({ Invoke-MonFactory 0x04 'TODO su menú (brillo, colores, Black eQualizer, overdrive...)' })
 $btnMonSave.Add_Click({
     Stop-MonLive $true
     Save-MonitorUi
@@ -3407,7 +3554,7 @@ if ($TestMode) {
         'Aprendido'         = { Update-LearnedList }
         'Salidas de audio'  = { Update-OutputList }
         'Audio'             = { Update-AudioView }
-        'Monitor'           = { Initialize-MonitorTab $true; [void](Read-MonProfileUi); foreach ($i in 0..($cbProf.Items.Count - 1)) { $cbProf.SelectedIndex = $i }; [void](Get-RefreshInfo); [void](Get-MonSnapshot '*'); [void](Get-MonDiagnostic); Save-MonitorUi }
+        'Monitor'           = { Initialize-MonitorTab $true; [void](Read-MonProfileUi); foreach ($i in 0..($cbProf.Items.Count - 1)) { $cbProf.SelectedIndex = $i }; [void](Get-RefreshInfo); [void](Get-MonSnapshot '*'); [void](Get-MonDiagnostic); Save-MonitorUi; [void](Save-MonLast '*'); [void](Compare-MonSnapshot (Get-MonLast)); $btnMonRevert.PerformClick(); $menuRevert.Close() }
         'Config. de audio'  = { [void](Get-AudioCfgFromUi); [void](Get-AudioCfg); [void](Get-DuckingOff) }
         'Pros'              = { foreach ($i in 0..($lbPros.Items.Count - 1)) { $lbPros.SelectedIndex = $i } }
         'Lanzador'          = { [void](Get-R6Launcher) }
