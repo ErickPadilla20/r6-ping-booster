@@ -201,17 +201,31 @@ Al cerrar R6 regresa todo: salida, volumen, el volumen de cada app y tu ecualiza
 
 ### 8. Monitor
 
-**Lo que la app controla sola** (perfil que se pone al abrir R6 y se quita al cerrarlo, con el modo juego automático de la pestaña 7):
+**Perfiles con nombre.** Puedes crear los que quieras ("Nuevo", "Copiar", "Borrar", cambiar el nombre) o hacer uno con los valores que tiene tu monitor ahora ("Crear con lo que tengo ahora"). Trae cuatro de inicio:
 
-| Ajuste | Cómo lo hace |
+| Perfil | Brillo | Contraste | Aclarar sombras | Frecuencia máx. |
+|---|---|---|---|---|
+| Competitivo R6 | 90 | sin cambio | 1.15 | ✔ |
+| Competitivo (cuarto con luz) | 100 | 75 | 1.25 | ✔ |
+| Noche (cuarto oscuro) | 55 | sin cambio | 1.20 | ✔ |
+| Escritorio | 60 | sin cambio | 1.00 (normal) | — |
+
+**Qué puede cambiar cada perfil:**
+
+| Ajuste | Cómo |
 |---|---|
-| Brillo, contraste y nitidez | DDC/CI, el canal por el que Windows le habla al monitor (`SetVCPFeature` con los códigos estándar 0x10, 0x12 y 0x87). Hay que activar "DDC/CI" en el menú del monitor. En laptops, el brillo va por WMI. |
-| Aclarar sombras | Rampa de gamma de Windows (`SetDeviceGammaRamp`). Hace un efecto parecido al Black eQualizer y funciona en cualquier monitor. Se vuelve a aplicar cada 5 s por si el juego la reinicia. |
-| Frecuencia máxima | Si Windows dejó el monitor por debajo de su máximo (por ejemplo 60 Hz en uno de 144), lo sube mientras juegas. El botón "Dejarlo siempre al máximo" lo deja fijo. |
+| Brillo, contraste, nitidez | DDC/CI (códigos estándar 0x10, 0x12, 0x87). En laptops el brillo va por WMI. |
+| Colores rojo, verde y azul | DDC/CI (0x16, 0x18, 0x1A). |
+| Modo de imagen (Estándar, Cine, Juegos…) | DDC/CI (0xDC). La lista sale de lo que tu monitor dice que acepta. |
+| Temperatura de color (6500 K, 9300 K, Usuario…) | DDC/CI (0x14). |
+| Aclarar sombras | Rampa de gamma de Windows; funciona en cualquier monitor. |
+| Frecuencia máxima | Sube los Hz si Windows los dejó abajo. |
 
-Con **"Probar ahora"** lo ves antes de jugar, y "Quitar prueba" regresa todo. Al cerrar R6 se regresan tus valores de antes; si la PC se apagó a mitad de partida, se arregla al siguiente inicio. "Gamma normal" quita el aclarado si algo se queda raro.
+La app lee las **capacidades** del monitor (modelo y códigos que acepta). Entiende el formato con espacios y el compacto que usan algunas marcas, como LG (`vcp(0203(10 00)0405...)`), y solo habilita lo que tu monitor permite. Si tienes varios monitores, eliges cuál, o todos.
 
-**Lo que se hace en el menú del monitor** (es propio de cada marca y Windows no lo puede cambiar; la app lo explica): modo FPS o Usuario, Black eQualizer o Shadow Boost en un nivel medio, overdrive en "Rápido" (no el máximo, porque crea estelas), baja latencia activada, contraste dinámico, sensor de luz, Eco y HDR apagados, y saturación un poco arriba.
+**Automático con R6:** eliges qué perfil poner al abrir el juego y qué hacer al cerrarlo: regresar como estaba o poner otro perfil, por ejemplo "Escritorio". Funciona con el modo juego automático de la pestaña 7.
+
+**Botones:** "Probar" lo pone y regresa al pulsar otra vez, "Aplicar ya" lo deja puesto, y "Qué poner en el menú de mi monitor" explica lo que solo se cambia con los botones del monitor (Black eQualizer, overdrive, baja latencia, HDR, FreeSync/G-Sync…).
 
 ## Pruebas automáticas
 

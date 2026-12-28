@@ -1129,21 +1129,14 @@ $voice = 'Discord','DiscordPTB','DiscordCanary','TeamSpeak','ts3client_win64','M
 function L($m) { Add-Content $logFile ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }
 Add-Type -TypeDefinition $VolCs
 Add-Type -TypeDefinition $MonCs
-$vcp = @{ Brightness = 0x10; Contrast = 0x12; Sharpness = 0x87 }
-function Set-MonPct([int]$code, [int]$pct) {
-    foreach ($s in [R6PBM.Mon]::List()) {
-        $i = [int]($s -split '\|')[0]
-        $g = [R6PBM.Mon]::Get($i, $code)
-        if ($g -and $g[1] -gt 0) { [void][R6PBM.Mon]::Set($i, $code, [int][math]::Round($g[1] * $pct / 100.0)) }
-    }
-}
+. ([scriptblock]::Create($MonProfileFns))
 function Restore-Normal {
     if (Test-Path $stateFile) {
         $st = Get-Content $stateFile -Raw | ConvertFrom-Json
         if ($st.DefaultId) { try { [R6PBA.Vol]::SetDefault($st.DefaultId) } catch {} }
         if ($null -ne $st.Volume) { try { [R6PBA.Vol]::Set([float]$st.Volume) } catch {} }
         foreach ($s in @($st.Sessions)) { try { [void][R6PBA.Vol]::SetSession([int]$s.Pid, [float]$s.Vol) } catch {} }
-        foreach ($m in @($st.Monitor)) { try { [void][R6PBM.Mon]::Set([int]$m.Index, [int]$m.Code, [int]$m.Val) } catch {} }
+        Undo-MonProfile @($st.Monitor)
         if ($st.Gamma) { try { [void][R6PBM.Mon]::RestoreGamma() } catch {} }
         if ($st.PrevHz) { try { [void][R6PBM.Mon]::SetRefresh([int]$st.PrevHz, $false) } catch {} }
         Remove-Item $stateFile -Force
@@ -1180,22 +1173,18 @@ while ($true) {
             } catch {}
         }
         $gammaOn = $false
+        $mc = $null; $gp = $null
         if (Test-Path $monFile) {
             $mc = Get-Content $monFile -Raw | ConvertFrom-Json
-            if ($mc.Enabled) {
-                $st.Monitor = @()
-                foreach ($k in 'Brightness', 'Contrast', 'Sharpness') {
-                    if (-not $mc."Use$k") { continue }
-                    foreach ($s in [R6PBM.Mon]::List()) {
-                        $i = [int]($s -split '\|')[0]
-                        $g = [R6PBM.Mon]::Get($i, $vcp[$k])
-                        if ($g) { $st.Monitor += @{ Index = $i; Code = $vcp[$k]; Val = $g[0] } }
-                    }
-                    Set-MonPct $vcp[$k] ([int]$mc.$k)
-                }
-                if ($mc.UseGamma) { [void][R6PBM.Mon]::SaveGamma(); if ([R6PBM.Mon]::SetGamma([double]$mc.Gamma)) { $st.Gamma = $true; $gammaOn = $true; $gammaNext = (Get-Date).AddSeconds(5) } }
-                if ($mc.ForceMaxHz) { $r = [R6PBM.Mon]::Refresh(); if ($r -and $r[0] -lt $r[1] -and [R6PBM.Mon]::SetRefresh($r[1], $false) -eq 0) { $st.PrevHz = $r[0]; L "Monitor a $($r[1]) Hz." } }
-                L "Perfil del monitor puesto (brillo: $(if ($mc.UseBrightness) { $mc.Brightness } else { '-' }), sombras: $(if ($mc.UseGamma) { $mc.Gamma } else { '-' }))."
+            if ($mc.Enabled -and $mc.Profiles) {
+                $gp = Find-MonProfile $mc $mc.GameProfile
+                if (-not $gp -and $mc.Version -lt 2) { $gp = $mc }
+            }
+            if ($gp) {
+                $st.Monitor = @(Invoke-MonProfile $gp $mc.Monitor)
+                if ($gp.UseGamma) { [void][R6PBM.Mon]::SaveGamma(); if ([R6PBM.Mon]::SetGamma([double]$gp.Gamma)) { $st.Gamma = $true; $gammaOn = $true; $gammaNext = (Get-Date).AddSeconds(5) } }
+                if ($gp.ForceMaxHz) { $r = [R6PBM.Mon]::Refresh(); if ($r -and $r[0] -lt $r[1] -and [R6PBM.Mon]::SetRefresh($r[1], $false) -eq 0) { $st.PrevHz = $r[0]; L "Monitor a $($r[1]) Hz." } }
+                L "Perfil del monitor '$($gp.Name)' puesto."
             }
         }
         $st | ConvertTo-Json -Depth 4 | Set-Content $stateFile
@@ -1214,10 +1203,17 @@ while ($true) {
         $inGame = $false
         $gammaOn = $false
         Restore-Normal
-        L 'R6 cerrado: audio y apps regresados a la normalidad.'
+        if (Test-Path $monFile) {
+            $mc = Get-Content $monFile -Raw | ConvertFrom-Json
+            if ($mc.Enabled -and $mc.AfterGame -and $mc.AfterGame -ne 'restore') {
+                $ap = Find-MonProfile $mc $mc.AfterGame
+                if ($ap) { [void](Invoke-MonProfile $ap $mc.Monitor); if ($ap.UseGamma) { [void][R6PBM.Mon]::SetGamma([double]$ap.Gamma) }; L "Perfil del monitor '$($ap.Name)' puesto al salir." }
+            }
+        }
+        L 'R6 cerrado: audio, monitor y apps regresados a la normalidad.'
     }
     # Algunos juegos regresan la gamma al cargar: la volvemos a poner cada pocos segundos
-    if ($inGame -and $gammaOn -and (Get-Date) -ge $gammaNext) { [void][R6PBM.Mon]::SetGamma([double]$mc.Gamma); $gammaNext = (Get-Date).AddSeconds(5) }
+    if ($inGame -and $gammaOn -and (Get-Date) -ge $gammaNext) { [void][R6PBM.Mon]::SetGamma([double]$gp.Gamma); $gammaNext = (Get-Date).AddSeconds(5) }
     if ($inGame -and $prioAt -and (Get-Date) -ge $prioAt) {
         $prioAt = $null
         foreach ($p in Get-Process -Name 'RainbowSix','RainbowSix_Vulkan') {
@@ -1230,7 +1226,7 @@ while ($true) {
 
 function Enable-AudioAuto {
     $c = Get-AudioCfg; Save-AudioCfg $c
-    $text = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n" + $WatcherBody
+    $text = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n`$MonProfileFns = @'`r`n" + $MonProfileFns + "`r`n'@`r`n" + $WatcherBody
     [IO.File]::WriteAllText($WatcherFile, $text, (New-Object System.Text.UTF8Encoding($true)))
     if (Test-Eapo) { [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), (Get-EqText $c.EqPreset), [System.Text.Encoding]::ASCII) }
     if ($c.NoDucking) { Set-NoDucking }
@@ -1260,7 +1256,7 @@ function Disable-AudioAuto {
             if ($j.DefaultId) { [void](Set-AudioOutput $j.DefaultId) }
             if ($null -ne $j.Volume) { [R6PBA.Vol]::Set([float]$j.Volume) }
             foreach ($s in @($j.Sessions)) { try { [void][R6PBA.Vol]::SetSession([int]$s.Pid, [float]$s.Vol) } catch {} }
-            foreach ($m in @($j.Monitor)) { try { [void][R6PBM.Mon]::Set([int]$m.Index, [int]$m.Code, [int]$m.Val) } catch {} }
+            Undo-MonProfile @($j.Monitor)
             if ($j.Gamma) { try { [void][R6PBM.Mon]::SetGamma(1.0) } catch {} }
             if ($j.PrevHz) { try { [void][R6PBM.Mon]::SetRefresh([int]$j.PrevHz, $false) } catch {} }
         } catch {}
@@ -1405,73 +1401,208 @@ namespace R6PBM {
 if (-not ('R6PBM.Mon' -as [type])) { try { Add-Type -TypeDefinition $MonCs -ErrorAction Stop } catch {} }
 
 $MonitorFile = Join-Path $AppDir 'monitor.json'
-$VcpCodes = [ordered]@{ Brightness = 0x10; Contrast = 0x12; Sharpness = 0x87 }
-$VcpNames = @{ Brightness = 'Brillo'; Contrast = 'Contraste'; Sharpness = 'Nitidez' }
 
-function Get-MonitorCfg {
-    $d = [ordered]@{ Enabled = $true; UseBrightness = $true; Brightness = 90; UseContrast = $false; Contrast = 70; UseSharpness = $false; Sharpness = 50; UseGamma = $true; Gamma = 1.15; ForceMaxHz = $true }
-    if (Test-Path $MonitorFile) { try { $j = Get-Content $MonitorFile -Raw | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $d[$p.Name] = $p.Value } } catch {} }
-    return [pscustomobject]$d
+# Funciones de perfiles compartidas por la app y por el vigilante del modo juego
+$MonProfileFns = @'
+$MonPctCodes = [ordered]@{ Brightness = 0x10; Contrast = 0x12; Sharpness = 0x87; Red = 0x16; Green = 0x18; Blue = 0x1A }
+$MonRawCodes = [ordered]@{ Mode = 0xDC; Preset = 0x14 }
+function Get-MonTargets([string]$filter) {
+    $r = @()
+    foreach ($s in [R6PBM.Mon]::List()) {
+        $i, $n = $s -split '\|', 2
+        if (-not $filter -or $filter -eq '*' -or $n -eq $filter) { $r += [pscustomobject]@{ Index = [int]$i; Name = $n } }
+    }
+    return $r
 }
-function Save-MonitorCfg($c) { $c | ConvertTo-Json | Set-Content -Path $MonitorFile -Encoding UTF8 }
+# Pone un perfil y devuelve los valores que había antes, en el orden en que hay que regresarlos.
+# Primero el modo de imagen y la temperatura (pueden reiniciar el brillo), después lo demás.
+function Invoke-MonProfile($p, [string]$filter) {
+    $prev = @()
+    $didBright = $false
+    foreach ($m in @(Get-MonTargets $filter)) {
+        foreach ($k in $MonRawCodes.Keys) {
+            if (-not $p."Use$k") { continue }
+            $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $MonRawCodes[$k]) } catch {}
+            if ($g) {
+                $prev += [pscustomobject]@{ Index = $m.Index; Code = $MonRawCodes[$k]; Val = $g[0] }
+                try { [void][R6PBM.Mon]::Set($m.Index, $MonRawCodes[$k], [int]$p.$k) } catch {}
+                Start-Sleep -Milliseconds 300
+            }
+        }
+        foreach ($k in $MonPctCodes.Keys) {
+            if ($k -in 'Red', 'Green', 'Blue') { if (-not $p.UseRGB) { continue } } elseif (-not $p."Use$k") { continue }
+            $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $MonPctCodes[$k]) } catch {}
+            if ($g -and $g[1] -gt 0) {
+                $prev += [pscustomobject]@{ Index = $m.Index; Code = $MonPctCodes[$k]; Val = $g[0] }
+                $pct = [math]::Min(100, [math]::Max(0, [int]$p.$k))
+                try { if ([R6PBM.Mon]::Set($m.Index, $MonPctCodes[$k], [int][math]::Round($g[1] * $pct / 100.0)) -and $k -eq 'Brightness') { $didBright = $true } } catch {}
+            }
+        }
+    }
+    if ($p.UseBrightness -and -not $didBright) {
+        # Laptops: la pantalla integrada se controla por WMI
+        $w = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1
+        $wm = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($w -and $wm) {
+            $prev += [pscustomobject]@{ Index = -1; Code = 'WMI'; Val = [int]$w.CurrentBrightness }
+            try { Invoke-CimMethod -InputObject $wm -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]0; Brightness = [byte]([int]$p.Brightness) } | Out-Null } catch {}
+        }
+    }
+    return , $prev
+}
+function Undo-MonProfile($prev) {
+    foreach ($x in @($prev)) {
+        if ($null -eq $x) { continue }
+        if ($x.Code -eq 'WMI') {
+            $wm = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1
+            if ($wm) { try { Invoke-CimMethod -InputObject $wm -MethodName WmiSetBrightness -Arguments @{ Timeout = [uint32]0; Brightness = [byte]([int]$x.Val) } | Out-Null } catch {} }
+            continue
+        }
+        try { [void][R6PBM.Mon]::Set([int]$x.Index, [int]$x.Code, [int]$x.Val) } catch {}
+        if ([int]$x.Code -in 0xDC, 0x14) { Start-Sleep -Milliseconds 300 }
+    }
+}
+function Find-MonProfile($cfg, [string]$name) {
+    foreach ($p in @($cfg.Profiles)) { if ($p.Name -eq $name) { return $p } }
+    return $null
+}
+'@
+. ([scriptblock]::Create($MonProfileFns))
+
+$MonModeNames = @{ 0x00 = 'Estándar'; 0x01 = 'Productividad'; 0x02 = 'Mixto'; 0x03 = 'Cine'; 0x04 = 'Usuario'; 0x05 = 'Juegos'; 0x06 = 'Deportes'; 0x07 = 'Profesional'; 0x08 = 'Estándar (ahorro medio)'; 0x09 = 'Estándar (ahorro alto)'; 0x0A = 'Demostración'; 0xF0 = 'Contraste dinámico' }
+$MonPresetNames = @{ 0x01 = 'sRGB'; 0x02 = 'Nativo del monitor'; 0x03 = '4000 K'; 0x04 = '5000 K'; 0x05 = '6500 K (normal)'; 0x06 = '7500 K'; 0x07 = '8200 K'; 0x08 = '9300 K (frío)'; 0x09 = '10000 K'; 0x0A = '11500 K'; 0x0B = 'Usuario 1'; 0x0C = 'Usuario 2'; 0x0D = 'Usuario 3' }
+
+function New-MonProfile([string]$name) {
+    return [pscustomobject][ordered]@{
+        Name = $name
+        UseBrightness = $false; Brightness = 80; UseContrast = $false; Contrast = 70; UseSharpness = $false; Sharpness = 50
+        UseRGB = $false; Red = 100; Green = 100; Blue = 100
+        UseMode = $false; Mode = 5; UsePreset = $false; Preset = 5
+        UseGamma = $false; Gamma = 1.0; ForceMaxHz = $false
+    }
+}
+function Get-DefaultMonProfiles {
+    $a = New-MonProfile 'Competitivo R6'
+    $a.UseBrightness = $true; $a.Brightness = 90; $a.UseGamma = $true; $a.Gamma = 1.15; $a.ForceMaxHz = $true
+    $b = New-MonProfile 'Competitivo (cuarto con luz)'
+    $b.UseBrightness = $true; $b.Brightness = 100; $b.UseContrast = $true; $b.Contrast = 75; $b.UseGamma = $true; $b.Gamma = 1.25; $b.ForceMaxHz = $true
+    $c = New-MonProfile 'Noche (cuarto oscuro)'
+    $c.UseBrightness = $true; $c.Brightness = 55; $c.UseGamma = $true; $c.Gamma = 1.2; $c.ForceMaxHz = $true
+    $d = New-MonProfile 'Escritorio'
+    $d.UseBrightness = $true; $d.Brightness = 60; $d.UseGamma = $true; $d.Gamma = 1.0
+    return @($a, $b, $c, $d)
+}
+# Completa un perfil con los campos que le falten (perfiles guardados con versiones anteriores)
+function Complete-MonProfile($p) {
+    $full = New-MonProfile ([string]$p.Name)
+    foreach ($prop in $p.PSObject.Properties) { if ($full.PSObject.Properties[$prop.Name]) { $full.($prop.Name) = $prop.Value } }
+    return $full
+}
+function Get-MonitorCfg {
+    $cfg = [pscustomobject][ordered]@{ Version = 2; Enabled = $true; GameProfile = 'Competitivo R6'; AfterGame = 'restore'; Monitor = '*'; Profiles = @(Get-DefaultMonProfiles) }
+    if (Test-Path $MonitorFile) {
+        try {
+            $j = Get-Content $MonitorFile -Raw | ConvertFrom-Json
+            if ($j.Version -ge 2) {
+                foreach ($k in 'Enabled', 'GameProfile', 'AfterGame', 'Monitor') { if ($null -ne $j.$k) { $cfg.$k = $j.$k } }
+                if (@($j.Profiles).Count -gt 0) { $cfg.Profiles = @($j.Profiles | ForEach-Object { Complete-MonProfile $_ }) }
+            } else {
+                # Perfil único de la versión 1.8.0
+                $old = Complete-MonProfile $j
+                $old.Name = 'Mi perfil R6'
+                $cfg.Profiles = @($old) + @(Get-DefaultMonProfiles)
+                $cfg.GameProfile = 'Mi perfil R6'
+            }
+        } catch {}
+    }
+    return $cfg
+}
+function Save-MonitorCfg($c) { $c | ConvertTo-Json -Depth 6 | Set-Content -Path $MonitorFile -Encoding UTF8 }
 
 function Get-Monitors {
     $r = @()
     try { foreach ($s in [R6PBM.Mon]::List()) { $i, $n = $s -split '\|', 2; $r += [pscustomobject]@{ Index = [int]$i; Name = $n } } } catch {}
     return $r
 }
-# Lee brillo/contraste/nitidez (en %) del primer monitor que los soporte. $null = no soportado.
-function Get-MonitorValues {
-    $v = [ordered]@{ Brightness = $null; Contrast = $null; Sharpness = $null; Via = $null }
-    foreach ($m in Get-Monitors) {
-        foreach ($k in $VcpCodes.Keys) {
-            if ($null -ne $v[$k]) { continue }
-            $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $VcpCodes[$k]) } catch {}
-            if ($g -and $g[1] -gt 0) { $v[$k] = [int][math]::Round(100.0 * $g[0] / $g[1]); $v.Via = 'DDC' }
+# Lee el texto de capacidades del monitor: modelo y qué códigos acepta (con sus valores).
+# Acepta el formato con espacios "vcp(10 12 14(05 08))" y el compacto "vcp(101214(0508))".
+function ConvertFrom-MonCaps([string]$caps) {
+    $model = $null
+    if ($caps -match 'model\(([^)]*)\)') { $model = $Matches[1].Trim() }
+    $codes = @{}
+    $i = $caps.IndexOf('vcp(')
+    if ($i -ge 0) {
+        $i += 4; $depth = 0; $cur = $null; $hex = ''
+        for (; $i -lt $caps.Length; $i++) {
+            $ch = [string]$caps[$i]
+            if ($ch -match '^[0-9A-Fa-f]$') {
+                $hex += $ch
+                if ($hex.Length -eq 2) {
+                    $v = [Convert]::ToInt32($hex, 16); $hex = ''
+                    if ($depth -eq 0) { $cur = $v; if (-not $codes.ContainsKey($v)) { $codes[$v] = @() } }
+                    elseif ($null -ne $cur -and $depth -eq 1) { $codes[$cur] += $v }
+                }
+                continue
+            }
+            $hex = ''
+            if ($ch -eq '(') { $depth++ }
+            elseif ($ch -eq ')') { if ($depth -eq 0) { break }; $depth-- }
         }
     }
-    if ($null -eq $v.Brightness) {
-        # Laptops: la pantalla integrada se controla por WMI
-        $w = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($w) { $v.Brightness = [int]$w.CurrentBrightness; $v.Via = 'WMI' }
-    }
-    return [pscustomobject]$v
+    return [pscustomobject]@{ Model = $model; Codes = $codes }
 }
-# Pone un valor (en %) en todos los monitores que lo soporten. Devuelve cuántos cambiaron.
-function Set-MonitorValue([string]$what, [int]$pct) {
-    $n = 0
-    foreach ($m in Get-Monitors) {
-        $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $VcpCodes[$what]) } catch {}
-        if ($g -and $g[1] -gt 0) {
-            $val = [int][math]::Round($g[1] * [math]::Min(100, [math]::Max(0, $pct)) / 100.0)
-            try { if ([R6PBM.Mon]::Set($m.Index, $VcpCodes[$what], $val)) { $n++ } } catch {}
+# Qué permite el monitor elegido: usa el texto de capacidades y, si no hay, pregunta código por código.
+function Get-MonSupport([string]$filter) {
+    $sup = [ordered]@{ Model = $null; Pct = @{}; Modes = @(); Presets = @(); Ddc = $false; Wmi = $false }
+    foreach ($m in @(Get-MonTargets $filter)) {
+        $caps = ''; try { $caps = [R6PBM.Mon]::Caps($m.Index) } catch {}
+        $cp = ConvertFrom-MonCaps $caps
+        if ($cp.Model -and -not $sup.Model) { $sup.Model = $cp.Model }
+        foreach ($k in $MonPctCodes.Keys) {
+            if ($sup.Pct[$k]) { continue }
+            $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $MonPctCodes[$k]) } catch {}
+            if ($g -and $g[1] -gt 0) { $sup.Pct[$k] = [pscustomobject]@{ Cur = $g[0]; Max = $g[1]; Pct = [int][math]::Round(100.0 * $g[0] / $g[1]) }; $sup.Ddc = $true }
+        }
+        foreach ($pair in @(@('Modes', 0xDC), @('Presets', 0x14))) {
+            if ($sup[$pair[0]].Count -gt 0) { continue }
+            if ($cp.Codes.ContainsKey($pair[1]) -and $cp.Codes[$pair[1]].Count -gt 0) { $sup[$pair[0]] = @($cp.Codes[$pair[1]]); $sup.Ddc = $true }
+            else { $g = $null; try { $g = [R6PBM.Mon]::Get($m.Index, $pair[1]) } catch {}; if ($g) { $sup[$pair[0]] = @($g[0]); $sup.Ddc = $true } }
         }
     }
-    if ($n -eq 0 -and $what -eq 'Brightness') {
-        $w = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightnessMethods -ErrorAction SilentlyContinue | Select-Object -First 1
-        if ($w) { try { Invoke-CimMethod -InputObject $w -MethodName WmiSetBrightness -Arguments @{ Timeout = 0; Brightness = [byte]$pct } | Out-Null; $n = 1 } catch {} }
+    if (-not $sup.Pct['Brightness']) {
+        $w = Get-CimInstance -Namespace root/wmi -ClassName WmiMonitorBrightness -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($w) { $sup.Pct['Brightness'] = [pscustomobject]@{ Cur = [int]$w.CurrentBrightness; Max = 100; Pct = [int]$w.CurrentBrightness }; $sup.Wmi = $true }
     }
-    return $n
+    return [pscustomobject]$sup
 }
 function Get-RefreshInfo { try { $r = [R6PBM.Mon]::Refresh(); if ($r) { return [pscustomobject]@{ Hz = $r[0]; Max = $r[1] } } } catch {}; return $null }
+# Hace un perfil con los valores que tiene el monitor ahora mismo
+function New-MonProfileFromCurrent([string]$name, $sup) {
+    $p = New-MonProfile $name
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { if ($sup.Pct[$k]) { $p."Use$k" = $true; $p.$k = $sup.Pct[$k].Pct } }
+    if ($sup.Pct['Red'] -and $sup.Pct['Green'] -and $sup.Pct['Blue']) { $p.UseRGB = $true; $p.Red = $sup.Pct['Red'].Pct; $p.Green = $sup.Pct['Green'].Pct; $p.Blue = $sup.Pct['Blue'].Pct }
+    $p.UseGamma = $true; $p.Gamma = 1.0
+    return $p
+}
 
-# Probar el perfil sin abrir el juego
+# Probar o aplicar un perfil desde la app
 $script:MonTest = $null
-function Start-MonitorTest($c) {
-    $script:MonTest = [ordered]@{ Values = (Get-MonitorValues); Gamma = $false; Hz = $null }
-    if ($c.UseBrightness) { [void](Set-MonitorValue 'Brightness' $c.Brightness) }
-    if ($c.UseContrast)   { [void](Set-MonitorValue 'Contrast' $c.Contrast) }
-    if ($c.UseSharpness)  { [void](Set-MonitorValue 'Sharpness' $c.Sharpness) }
-    if ($c.UseGamma) { try { [void][R6PBM.Mon]::SaveGamma(); $script:MonTest.Gamma = [R6PBM.Mon]::SetGamma([double]$c.Gamma) } catch {} }
-    if ($c.ForceMaxHz) { $ri = Get-RefreshInfo; if ($ri -and $ri.Hz -lt $ri.Max) { $script:MonTest.Hz = $ri.Hz; try { [void][R6PBM.Mon]::SetRefresh($ri.Max, $false) } catch {} } }
+function Start-MonitorTest($p, [string]$filter) {
+    $script:MonTest = [ordered]@{ Prev = @(Invoke-MonProfile $p $filter); Gamma = $false; Hz = $null }
+    if ($p.UseGamma) { try { [void][R6PBM.Mon]::SaveGamma(); $script:MonTest.Gamma = [R6PBM.Mon]::SetGamma([double]$p.Gamma) } catch {} }
+    if ($p.ForceMaxHz) { $ri = Get-RefreshInfo; if ($ri -and $ri.Hz -lt $ri.Max) { $script:MonTest.Hz = $ri.Hz; try { [void][R6PBM.Mon]::SetRefresh($ri.Max, $false) } catch {} } }
 }
 function Stop-MonitorTest {
     if (-not $script:MonTest) { return }
-    $v = $script:MonTest.Values
-    foreach ($k in $VcpCodes.Keys) { if ($null -ne $v.$k) { [void](Set-MonitorValue $k $v.$k) } }
+    Undo-MonProfile $script:MonTest.Prev
     if ($script:MonTest.Gamma) { try { [void][R6PBM.Mon]::RestoreGamma() } catch {} }
     if ($script:MonTest.Hz) { try { [void][R6PBM.Mon]::SetRefresh($script:MonTest.Hz, $false) } catch {} }
     $script:MonTest = $null
+}
+function Invoke-MonProfileNow($p, [string]$filter) {
+    [void](Invoke-MonProfile $p $filter)
+    if ($p.UseGamma) { try { [void][R6PBM.Mon]::SetGamma([double]$p.Gamma) } catch {} }
+    if ($p.ForceMaxHz) { $ri = Get-RefreshInfo; if ($ri -and $ri.Hz -lt $ri.Max) { try { [void][R6PBM.Mon]::SetRefresh($ri.Max, $true) } catch {} } }
 }
 
 # ==========================================================
@@ -1544,7 +1675,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.8.0'
+$AppVersion = '1.9.0'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -2585,133 +2716,289 @@ $form.Add_FormClosing({ if ($script:EqTesting) { Stop-EqTest } })
 # ==========================================================
 $tpMon = New-Page '8. Monitor'
 $tabs.TabPages.Add($tpMon)
+$tipMon = New-Object System.Windows.Forms.ToolTip
+$tipMon.AutoPopDelay = 15000
 
-$tpMon.Controls.Add((New-Lbl 'TU MONITOR' 14 8 300 20 $FontBold $Accent))
-$lblMonName = New-Lbl 'Buscando...' 14 30 445 20 $FontBold $Text
-$tpMon.Controls.Add($lblMonName)
-$lblMonInfo = New-Lbl '' 14 52 445 34 $FontSm $Muted
+# ---- Izquierda: monitor y perfil ----
+$tpMon.Controls.Add((New-Lbl 'MONITOR' 14 6 80 20 $FontBold $Accent))
+$cbMon = New-Object System.Windows.Forms.ComboBox
+$cbMon.DropDownStyle = 'DropDownList'
+$cbMon.Location = New-Object System.Drawing.Point(90, 4); $cbMon.Size = New-Object System.Drawing.Size(250, 24)
+$cbMon.BackColor = $Panel2; $cbMon.ForeColor = $Text; $cbMon.FlatStyle = 'Flat'
+$btnMonScan = New-Btn 'Volver a leer' 346 3 113 26
+$tpMon.Controls.AddRange(@($cbMon, $btnMonScan))
+$lblMonInfo = New-Lbl '' 14 32 445 30 $FontSm $Muted
 $tpMon.Controls.Add($lblMonInfo)
-$lblHz = New-Lbl '' 14 90 290 20 $Font $Text
-$tpMon.Controls.Add($lblHz)
-$btnHzMax = New-Btn 'Dejarlo siempre al máximo' 304 86 155 28
-$tpMon.Controls.Add($btnHzMax)
+$lblHz = New-Lbl '' 14 66 300 20 $Font $Text
+$btnHzMax = New-Btn 'Dejarlo siempre al máximo' 304 62 155 26
+$tpMon.Controls.AddRange(@($lblHz, $btnHzMax))
 
-$tpMon.Controls.Add((New-Lbl 'PERFIL R6 (se pone al abrir R6 y se quita al cerrarlo)' 14 122 445 20 $FontBold $Accent))
+$tpMon.Controls.Add((New-Lbl 'PERFIL' 14 98 60 20 $FontBold $Accent))
+$cbProf = New-Object System.Windows.Forms.ComboBox
+$cbProf.DropDownStyle = 'DropDownList'
+$cbProf.Location = New-Object System.Drawing.Point(74, 96); $cbProf.Size = New-Object System.Drawing.Size(200, 24)
+$cbProf.BackColor = $Panel2; $cbProf.ForeColor = $Text; $cbProf.FlatStyle = 'Flat'
+$btnProfNew = New-Btn 'Nuevo' 280 95 56 26
+$btnProfCopy = New-Btn 'Copiar' 340 95 56 26
+$btnProfDel = New-Btn 'Borrar' 400 95 59 26
+$tpMon.Controls.AddRange(@($cbProf, $btnProfNew, $btnProfCopy, $btnProfDel))
+$txtProfName = New-Object System.Windows.Forms.TextBox
+$txtProfName.Location = New-Object System.Drawing.Point(74, 126); $txtProfName.Size = New-Object System.Drawing.Size(200, 24)
+$txtProfName.BackColor = $Panel2; $txtProfName.ForeColor = $Text; $txtProfName.BorderStyle = 'FixedSingle'
+$btnProfFromCur = New-Btn 'Crear con lo que tengo ahora' 280 124 179 26
+$tpMon.Controls.AddRange(@((New-Lbl 'Nombre:' 14 129 60 20 $FontSm $Muted), $txtProfName, $btnProfFromCur))
+
 $script:MonRows = @{}
-function New-MonRow([string]$key, [string]$caption, [int]$y, [int]$min, [int]$max, [string]$hint) {
+function New-MonRow([string]$key, [string]$caption, [int]$x, [int]$y, [int]$min, [int]$max, [string]$hint, [int]$barW = 200) {
     $c = New-Object System.Windows.Forms.CheckBox
     $c.Text = $caption; $c.ForeColor = $Text; $c.Font = $Font
-    $c.Location = New-Object System.Drawing.Point(14, $y); $c.Size = New-Object System.Drawing.Size(150, 24)
+    $c.Location = New-Object System.Drawing.Point($x, $y); $c.Size = New-Object System.Drawing.Size(140, 24)
     $t = New-Object System.Windows.Forms.TrackBar
-    $t.Minimum = $min; $t.Maximum = $max; $t.TickFrequency = [int](($max - $min) / 10)
-    $t.Location = New-Object System.Drawing.Point(164, ($y - 4)); $t.Size = New-Object System.Drawing.Size(220, 40); $t.BackColor = $Panel
-    $v = New-Lbl '' 388 $y 70 22 $FontBold $Accent
-    $h = New-Lbl $hint 30 ($y + 24) 420 16 $FontSm $Muted
-    $tpMon.Controls.AddRange(@($c, $t, $v, $h))
+    $t.Minimum = $min; $t.Maximum = $max; $t.TickStyle = 'None'
+    $t.Location = New-Object System.Drawing.Point(($x + 140), ($y - 2)); $t.Size = New-Object System.Drawing.Size($barW, 30); $t.BackColor = $Panel
+    $v = New-Lbl '' ($x + 144 + $barW) $y 60 22 $FontBold $Accent
+    $tipMon.SetToolTip($c, $hint); $tipMon.SetToolTip($t, $hint)
+    $tpMon.Controls.AddRange(@($c, $t, $v))
     $script:MonRows[$key] = @{ Chk = $c; Bar = $t; Val = $v }
-    return $t
 }
-$tbBri = New-MonRow 'Brightness' 'Brillo' 146 0 100 'Alto ayuda a ver en cuartos oscuros. Ajústalo a la luz de tu cuarto.'
-$tbCon = New-MonRow 'Contrast' 'Contraste' 190 0 100 'Normalmente 50-80. Al máximo se pierden detalles oscuros.'
-$tbSha = New-MonRow 'Sharpness' 'Nitidez' 234 0 100 'Un poco ayuda a ver bordes; demasiada crea halos.'
-$tbGam = New-MonRow 'Gamma' 'Aclarar sombras' 278 80 160 'Como el Black eQualizer: aclara lo oscuro sin quemar lo claro.'
+New-MonRow 'Brightness' 'Brillo' 14 160 0 100 'Alto ayuda a ver en cuartos oscuros. Ajústalo a la luz de tu cuarto.'
+New-MonRow 'Contrast' 'Contraste' 14 192 0 100 'Normalmente 50-80. Al máximo se pierden detalles oscuros.'
+New-MonRow 'Sharpness' 'Nitidez' 14 224 0 100 'Un poco ayuda a ver bordes; demasiada crea halos.'
+New-MonRow 'Gamma' 'Aclarar sombras' 14 256 80 160 'Como el Black eQualizer: aclara lo oscuro sin quemar lo claro. 1.00 = normal.'
 $chkHz = New-Object System.Windows.Forms.CheckBox
-$chkHz.Text = 'Forzar la frecuencia máxima del monitor mientras juegas'; $chkHz.ForeColor = $Text; $chkHz.Font = $Font
-$chkHz.Location = New-Object System.Drawing.Point(14, 322); $chkHz.Size = New-Object System.Drawing.Size(445, 22)
+$chkHz.Text = 'Frecuencia máxima del monitor'; $chkHz.ForeColor = $Text; $chkHz.Font = $Font
+$chkHz.Location = New-Object System.Drawing.Point(14, 290); $chkHz.Size = New-Object System.Drawing.Size(445, 22)
 $tpMon.Controls.Add($chkHz)
-$btnMonTest = New-Btn 'Probar ahora' 14 350 140 38
-$btnMonSave = New-Btn 'GUARDAR PERFIL' 162 350 170 38 -Primary
-$btnGammaReset = New-Btn 'Gamma normal' 340 350 119 38
-$tpMon.Controls.AddRange(@($btnMonTest, $btnMonSave, $btnGammaReset))
 
-$tpMon.Controls.Add((New-Lbl 'EN EL MENÚ DE TU MONITOR (botones del monitor, una vez)' 480 8 445 20 $FontBold $Accent))
-$monTips = @"
-Estas opciones son de cada marca y Windows no las puede
-cambiar; búscalas en el menú (OSD) de tu monitor:
-
-•  Modo de imagen: FPS / Juego / Usuario (sin "Cine" ni "Eco").
-•  Black eQualizer / Shadow Boost / Estabilizador de negro:
-   medio (BenQ: 6-12 de 20). Aclara esquinas oscuras.
-•  Overdrive / Tiempo de respuesta / AMA: "Rápido" o "Alto",
-   NO el máximo (crea estelas detrás de los enemigos).
-•  Modo de baja latencia / Low Input Lag: ACTIVADO.
-•  Contraste dinámico, sensor de luz, Eco, luz azul baja:
-   APAGADOS (cambian el brillo solos en medio de la partida).
-•  Color Vibrance / Saturación: un poco arriba (BenQ 10-15)
-   para que los operadores resalten.
-•  HDR: APAGADO para competitivo.
-•  FreeSync / G-Sync: activado, con FPS limitados un poco
-   debajo de tu frecuencia (ej. 237 en 240 Hz), o apagado
-   con FPS libres si buscas la latencia mínima.
-
-IMPORTANTE: activa "DDC/CI" en el menú del monitor para que
-la app pueda cambiar brillo, contraste y nitidez.
-"@
-$tipsMon = New-Object System.Windows.Forms.TextBox
-$tipsMon.Multiline = $true; $tipsMon.ReadOnly = $true; $tipsMon.BorderStyle = 'None'; $tipsMon.ScrollBars = 'Vertical'
-$tipsMon.Location = New-Object System.Drawing.Point(480, 30); $tipsMon.Size = New-Object System.Drawing.Size(445, 324)
-$tipsMon.BackColor = $Panel; $tipsMon.ForeColor = $Text; $tipsMon.Font = New-Object System.Drawing.Font('Consolas', 9)
-$tipsMon.Text = $monTips -replace "(?<!\r)\n", "`r`n"
-$tpMon.Controls.Add($tipsMon)
-$lblMonState = New-Lbl '' 480 358 445 40 $FontSm $Muted
+$btnMonTest = New-Btn 'Probar' 14 320 100 36
+$btnMonApply = New-Btn 'Aplicar ya' 120 320 100 36
+$btnMonSave = New-Btn 'GUARDAR PERFILES' 226 320 150 36 -Primary
+$btnGammaReset = New-Btn 'Gamma normal' 382 320 77 36
+$btnGammaReset.Font = $FontSm
+$tpMon.Controls.AddRange(@($btnMonTest, $btnMonApply, $btnMonSave, $btnGammaReset))
+$tipMon.SetToolTip($btnMonTest, 'Lo pone para que lo veas; al pulsar otra vez regresa como estaba.')
+$tipMon.SetToolTip($btnMonApply, 'Lo deja puesto (por ejemplo tu perfil de Escritorio).')
+$lblMonState = New-Lbl '' 14 362 445 38 $FontSm $Muted
 $tpMon.Controls.Add($lblMonState)
 
-$script:MonValues = $null
-function Update-MonLabels {
-    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $script:MonRows[$k].Val.Text = "$($script:MonRows[$k].Bar.Value)%" }
-    $script:MonRows['Gamma'].Val.Text = (Format-Inv '{0:0.00}' ($tbGam.Value / 100.0))
+# ---- Derecha: color, modo y automático ----
+$tpMon.Controls.Add((New-Lbl 'COLOR Y MODO DE IMAGEN' 480 6 445 20 $FontBold $Accent))
+$chkRGB = New-Object System.Windows.Forms.CheckBox
+$chkRGB.Text = 'Colores (rojo, verde, azul)'; $chkRGB.ForeColor = $Text; $chkRGB.Font = $Font
+$chkRGB.Location = New-Object System.Drawing.Point(480, 28); $chkRGB.Size = New-Object System.Drawing.Size(300, 22)
+$tpMon.Controls.Add($chkRGB)
+$tipMon.SetToolTip($chkRGB, 'Ajusta cada color. Bajar un poco el azul descansa la vista; subir el rojo hace resaltar a los operadores en algunos mapas.')
+foreach ($row in @(@('Red', 'Rojo', 54), @('Green', 'Verde', 84), @('Blue', 'Azul', 114))) {
+    $c = New-Lbl $row[1] 500 $row[2] 60 22 $Font $Text
+    $t = New-Object System.Windows.Forms.TrackBar
+    $t.Minimum = 0; $t.Maximum = 100; $t.TickStyle = 'None'
+    $t.Location = New-Object System.Drawing.Point(560, ($row[2] - 2)); $t.Size = New-Object System.Drawing.Size(300, 30); $t.BackColor = $Panel
+    $v = New-Lbl '' 864 $row[2] 60 22 $FontBold $Accent
+    $tpMon.Controls.AddRange(@($c, $t, $v))
+    $script:MonRows[$row[0]] = @{ Chk = $chkRGB; Bar = $t; Val = $v }
 }
-foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Gamma') { $script:MonRows[$k].Bar.Add_ValueChanged({ Update-MonLabels }) }
+$chkMode = New-Object System.Windows.Forms.CheckBox
+$chkMode.Text = 'Modo de imagen:'; $chkMode.ForeColor = $Text; $chkMode.Font = $Font
+$chkMode.Location = New-Object System.Drawing.Point(480, 150); $chkMode.Size = New-Object System.Drawing.Size(140, 22)
+$cbMode = New-Object System.Windows.Forms.ComboBox
+$cbMode.DropDownStyle = 'DropDownList'; $cbMode.Location = New-Object System.Drawing.Point(620, 148); $cbMode.Size = New-Object System.Drawing.Size(240, 24)
+$cbMode.BackColor = $Panel2; $cbMode.ForeColor = $Text; $cbMode.FlatStyle = 'Flat'
+$chkPreset = New-Object System.Windows.Forms.CheckBox
+$chkPreset.Text = 'Temperatura:'; $chkPreset.ForeColor = $Text; $chkPreset.Font = $Font
+$chkPreset.Location = New-Object System.Drawing.Point(480, 180); $chkPreset.Size = New-Object System.Drawing.Size(140, 22)
+$cbPreset = New-Object System.Windows.Forms.ComboBox
+$cbPreset.DropDownStyle = 'DropDownList'; $cbPreset.Location = New-Object System.Drawing.Point(620, 178); $cbPreset.Size = New-Object System.Drawing.Size(240, 24)
+$cbPreset.BackColor = $Panel2; $cbPreset.ForeColor = $Text; $cbPreset.FlatStyle = 'Flat'
+$tpMon.Controls.AddRange(@($chkMode, $cbMode, $chkPreset, $cbPreset))
+$tipMon.SetToolTip($chkMode, 'Los nombres son los del estándar; tu monitor puede llamarlos distinto. Prueba con "Probar".')
 
-function Get-MonitorCfgFromUi {
-    return [pscustomobject]@{
-        Enabled = $true
-        UseBrightness = [bool]$script:MonRows['Brightness'].Chk.Checked; Brightness = $tbBri.Value
-        UseContrast   = [bool]$script:MonRows['Contrast'].Chk.Checked;   Contrast   = $tbCon.Value
-        UseSharpness  = [bool]$script:MonRows['Sharpness'].Chk.Checked;  Sharpness  = $tbSha.Value
-        UseGamma      = [bool]$script:MonRows['Gamma'].Chk.Checked;      Gamma      = [math]::Round($tbGam.Value / 100.0, 2)
-        ForceMaxHz    = [bool]$chkHz.Checked
-    }
+$tpMon.Controls.Add((New-Lbl 'AUTOMÁTICO CON R6' 480 216 445 20 $FontBold $Accent))
+$tpMon.Controls.Add((New-Lbl 'Al abrir R6 poner:' 480 242 130 20 $Font $Text))
+$cbGameProf = New-Object System.Windows.Forms.ComboBox
+$cbGameProf.DropDownStyle = 'DropDownList'; $cbGameProf.Location = New-Object System.Drawing.Point(620, 240); $cbGameProf.Size = New-Object System.Drawing.Size(240, 24)
+$cbGameProf.BackColor = $Panel2; $cbGameProf.ForeColor = $Text; $cbGameProf.FlatStyle = 'Flat'
+$tpMon.Controls.Add((New-Lbl 'Al cerrar R6:' 480 272 130 20 $Font $Text))
+$cbAfterProf = New-Object System.Windows.Forms.ComboBox
+$cbAfterProf.DropDownStyle = 'DropDownList'; $cbAfterProf.Location = New-Object System.Drawing.Point(620, 270); $cbAfterProf.Size = New-Object System.Drawing.Size(240, 24)
+$cbAfterProf.BackColor = $Panel2; $cbAfterProf.ForeColor = $Text; $cbAfterProf.FlatStyle = 'Flat'
+$chkMonAuto = New-Object System.Windows.Forms.CheckBox
+$chkMonAuto.Text = 'Cambiar el monitor solo al jugar'; $chkMonAuto.Checked = $true; $chkMonAuto.ForeColor = $Text; $chkMonAuto.Font = $Font
+$chkMonAuto.Location = New-Object System.Drawing.Point(480, 300); $chkMonAuto.Size = New-Object System.Drawing.Size(380, 22)
+$tpMon.Controls.AddRange(@($cbGameProf, $cbAfterProf, $chkMonAuto))
+$btnMonTips = New-Btn 'Qué poner en el menú de mi monitor' 480 330 300 30
+$tpMon.Controls.Add($btnMonTips)
+$lblMonAuto = New-Lbl '' 480 366 445 34 $FontSm $Muted
+$tpMon.Controls.Add($lblMonAuto)
+
+$monTips = @"
+Estas opciones son de cada marca y Windows no las puede cambiar.
+Búscalas en el menú (botones) de tu monitor:
+
+• Modo de imagen: FPS / Juego / Usuario (sin Cine ni Eco).
+• Black eQualizer / Shadow Boost / Estabilizador de negro: medio (BenQ 6-12 de 20).
+• Overdrive / Tiempo de respuesta / AMA: Rápido o Alto, NO el máximo (crea estelas).
+• Baja latencia / Low Input Lag: ACTIVADO.
+• Contraste dinámico, sensor de luz, Eco, luz azul baja: APAGADOS.
+• Color Vibrance / Saturación: un poco arriba (BenQ 10-15).
+• HDR: APAGADO para competitivo.
+• FreeSync / G-Sync: activado con FPS limitados un poco debajo de tu frecuencia
+  (ej. 237 en 240 Hz), o apagado con FPS libres para la latencia mínima.
+• DDC/CI: ACTIVADO (para que esta app pueda cambiar brillo, contraste y colores).
+• Luz nocturna de Windows: apagada mientras juegas (choca con "Aclarar sombras").
+"@
+
+$script:MonCfg = $null
+$script:MonSup = $null
+$script:MonLoading = $false
+
+function Get-MonFilter { $i = $cbMon.SelectedIndex; if ($i -le 0) { return '*' }; return [string]$cbMon.Items[$i] }
+function Get-CurrentMonProfile { $i = $cbProf.SelectedIndex; if ($i -ge 0 -and $i -lt @($script:MonCfg.Profiles).Count) { return @($script:MonCfg.Profiles)[$i] }; return $null }
+function Update-MonLabels {
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Red', 'Green', 'Blue') { $script:MonRows[$k].Val.Text = "$($script:MonRows[$k].Bar.Value)%" }
+    $script:MonRows['Gamma'].Val.Text = (Format-Inv '{0:0.00}' ($script:MonRows['Gamma'].Bar.Value / 100.0))
 }
-function Update-MonitorView {
-    $mons = @(Get-Monitors)
-    $script:MonValues = Get-MonitorValues
-    $v = $script:MonValues
-    if ($mons.Count -gt 0) { $lblMonName.Text = ($mons | ForEach-Object { $_.Name } | Select-Object -Unique) -join ', ' } else { $lblMonName.Text = 'Monitor' }
-    $sup = @(); $nos = @()
-    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { if ($null -ne $v.$k) { $sup += $VcpNames[$k] } else { $nos += $VcpNames[$k] } }
-    if ($v.Via -eq 'WMI') { $lblMonInfo.Text = 'Pantalla de laptop: la app controla el brillo. Contraste y nitidez no aplican.'; $lblMonInfo.ForeColor = $Text }
-    elseif ($sup.Count -gt 0) {
-        $lblMonInfo.Text = "Control por DDC/CI ✔: $($sup -join ', ')." + $(if ($nos.Count) { " Tu monitor no permite: $($nos -join ', ')." } else { '' })
-        $lblMonInfo.ForeColor = $Good
-    } else {
-        $lblMonInfo.Text = "Tu monitor no respondió por DDC/CI. Actívalo en el menú del monitor (a veces se llama 'DDC/CI'). El aclarado de sombras y los Hz sí funcionan."
-        $lblMonInfo.ForeColor = $Warn
-    }
-    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') {
-        $ok = ($null -ne $v.$k)
-        $script:MonRows[$k].Chk.Enabled = $ok; $script:MonRows[$k].Bar.Enabled = $ok
-        if (-not $ok) { $script:MonRows[$k].Chk.Checked = $false }
-    }
+function Fill-ValueCombo($cb, $values, $names, $selected) {
+    $cb.Items.Clear(); $cb.Tag = @($values)
+    foreach ($v in @($values)) { $n = $names[[int]$v]; if (-not $n) { $n = 'Opción del fabricante' }; [void]$cb.Items.Add(("{0}  [{1:X2}]" -f $n, [int]$v)) }
+    $ix = [array]::IndexOf(@($values), [int]$selected); if ($ix -lt 0 -and $cb.Items.Count -gt 0) { $ix = 0 }
+    if ($ix -ge 0) { $cb.SelectedIndex = $ix }
+}
+function Show-MonProfile($p) {
+    if (-not $p) { return }
+    $script:MonLoading = $true
+    $txtProfName.Text = $p.Name
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $script:MonRows[$k].Chk.Checked = [bool]$p."Use$k"; $script:MonRows[$k].Bar.Value = [math]::Min(100, [math]::Max(0, [int]$p.$k)) }
+    $script:MonRows['Gamma'].Chk.Checked = [bool]$p.UseGamma; $script:MonRows['Gamma'].Bar.Value = [math]::Min(160, [math]::Max(80, [int]([double]$p.Gamma * 100)))
+    $chkRGB.Checked = [bool]$p.UseRGB
+    foreach ($k in 'Red', 'Green', 'Blue') { $script:MonRows[$k].Bar.Value = [math]::Min(100, [math]::Max(0, [int]$p.$k)) }
+    $chkHz.Checked = [bool]$p.ForceMaxHz
+    $modes = @(0x00, 0x03, 0x04, 0x05, 0x06); if ($script:MonSup -and $script:MonSup.Modes.Count -gt 0) { $modes = $script:MonSup.Modes }
+    $presets = @(0x01, 0x05, 0x06, 0x08, 0x0B); if ($script:MonSup -and $script:MonSup.Presets.Count -gt 0) { $presets = $script:MonSup.Presets }
+    Fill-ValueCombo $cbMode $modes $MonModeNames $p.Mode; $chkMode.Checked = [bool]$p.UseMode
+    Fill-ValueCombo $cbPreset $presets $MonPresetNames $p.Preset; $chkPreset.Checked = [bool]$p.UsePreset
+    Update-MonLabels
+    $script:MonLoading = $false
+}
+# Copia lo que hay en pantalla al perfil seleccionado
+function Read-MonProfileUi {
+    $p = Get-CurrentMonProfile
+    if (-not $p -or $script:MonLoading) { return $p }
+    $name = $txtProfName.Text.Trim(); if ($name) { $p.Name = $name }
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $p."Use$k" = [bool]$script:MonRows[$k].Chk.Checked; $p.$k = $script:MonRows[$k].Bar.Value }
+    $p.UseGamma = [bool]$script:MonRows['Gamma'].Chk.Checked; $p.Gamma = [math]::Round($script:MonRows['Gamma'].Bar.Value / 100.0, 2)
+    $p.UseRGB = [bool]$chkRGB.Checked
+    foreach ($k in 'Red', 'Green', 'Blue') { $p.$k = $script:MonRows[$k].Bar.Value }
+    $p.UseMode = [bool]$chkMode.Checked; if ($cbMode.SelectedIndex -ge 0) { $p.Mode = [int]@($cbMode.Tag)[$cbMode.SelectedIndex] }
+    $p.UsePreset = [bool]$chkPreset.Checked; if ($cbPreset.SelectedIndex -ge 0) { $p.Preset = [int]@($cbPreset.Tag)[$cbPreset.SelectedIndex] }
+    $p.ForceMaxHz = [bool]$chkHz.Checked
+    return $p
+}
+function Update-ProfileLists([string]$select) {
+    $script:MonLoading = $true
+    $cbProf.Items.Clear(); $cbGameProf.Items.Clear(); $cbAfterProf.Items.Clear()
+    [void]$cbAfterProf.Items.Add('Regresar como estaba')
+    foreach ($p in @($script:MonCfg.Profiles)) { [void]$cbProf.Items.Add($p.Name); [void]$cbGameProf.Items.Add($p.Name); [void]$cbAfterProf.Items.Add($p.Name) }
+    $ix = $cbProf.Items.IndexOf($select); if ($ix -lt 0) { $ix = 0 }
+    if ($cbProf.Items.Count -gt 0) { $cbProf.SelectedIndex = $ix }
+    $g = $cbGameProf.Items.IndexOf([string]$script:MonCfg.GameProfile); if ($g -lt 0) { $g = 0 }; if ($cbGameProf.Items.Count -gt 0) { $cbGameProf.SelectedIndex = $g }
+    $a = 0; if ($script:MonCfg.AfterGame -ne 'restore') { $a = $cbAfterProf.Items.IndexOf([string]$script:MonCfg.AfterGame); if ($a -lt 0) { $a = 0 } }; $cbAfterProf.SelectedIndex = $a
+    $chkMonAuto.Checked = [bool]$script:MonCfg.Enabled
+    $script:MonLoading = $false
+    Show-MonProfile (Get-CurrentMonProfile)
+}
+function Update-MonSupportView {
+    $s = $script:MonSup
+    $name = $s.Model; if (-not $name) { $name = 'tu monitor' }
+    $have = @(); $not = @()
+    foreach ($pair in @(@('Brightness', 'brillo'), @('Contrast', 'contraste'), @('Sharpness', 'nitidez'), @('Red', 'colores RGB'))) { if ($s.Pct[$pair[0]]) { $have += $pair[1] } else { $not += $pair[1] } }
+    if ($s.Modes.Count -gt 0) { $have += 'modo de imagen' } else { $not += 'modo de imagen' }
+    if ($s.Presets.Count -gt 0) { $have += 'temperatura' } else { $not += 'temperatura' }
+    if ($s.Wmi) { $lblMonInfo.Text = 'Pantalla de laptop: la app controla el brillo (por Windows). Lo demás no aplica.'; $lblMonInfo.ForeColor = $Text }
+    elseif ($s.Ddc) { $lblMonInfo.Text = "$name ✔ permite: $($have -join ', ')." + $(if ($not.Count) { " No permite: $($not -join ', ')." } else { '' }); $lblMonInfo.ForeColor = $Good }
+    else { $lblMonInfo.Text = "$name no respondió por DDC/CI: actívalo en el menú del monitor. Aclarar sombras y los Hz sí funcionan."; $lblMonInfo.ForeColor = $Warn }
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $ok = [bool]$s.Pct[$k]; $script:MonRows[$k].Chk.Enabled = $ok; $script:MonRows[$k].Bar.Enabled = $ok }
+    $okRgb = [bool]($s.Pct['Red'] -and $s.Pct['Green'] -and $s.Pct['Blue'])
+    $chkRGB.Enabled = $okRgb; foreach ($k in 'Red', 'Green', 'Blue') { $script:MonRows[$k].Bar.Enabled = $okRgb }
+    $chkMode.Enabled = ($s.Modes.Count -gt 0); $cbMode.Enabled = $chkMode.Enabled
+    $chkPreset.Enabled = ($s.Presets.Count -gt 0); $cbPreset.Enabled = $chkPreset.Enabled
     $ri = Get-RefreshInfo
     if ($ri) {
         $lblHz.Text = "Frecuencia: $($ri.Hz) Hz (máximo: $($ri.Max) Hz)"
         if ($ri.Hz -lt $ri.Max) { $lblHz.ForeColor = $Bad; $btnHzMax.Enabled = $true } else { $lblHz.ForeColor = $Good; $btnHzMax.Enabled = $false }
     } else { $lblHz.Text = 'No pude leer la frecuencia.'; $btnHzMax.Enabled = $false }
-    if ($script:MonTest) { $btnMonTest.Text = 'Quitar prueba' } else { $btnMonTest.Text = 'Probar ahora' }
-    $st = Get-AudioTaskState
-    if ($st -eq 'off') { $lblMonState.Text = "Para que se ponga solo al jugar, activa el 'Modo juego automático' en la pestaña 7."; $lblMonState.ForeColor = $Warn }
-    else { $lblMonState.Text = 'Modo juego automático ACTIVO: este perfil se pone al abrir R6 y se quita al cerrarlo.'; $lblMonState.ForeColor = $Good }
 }
-function Load-MonitorUi {
-    $c = Get-MonitorCfg
-    $script:MonRows['Brightness'].Chk.Checked = [bool]$c.UseBrightness; $tbBri.Value = [math]::Min(100, [math]::Max(0, [int]$c.Brightness))
-    $script:MonRows['Contrast'].Chk.Checked = [bool]$c.UseContrast;     $tbCon.Value = [math]::Min(100, [math]::Max(0, [int]$c.Contrast))
-    $script:MonRows['Sharpness'].Chk.Checked = [bool]$c.UseSharpness;   $tbSha.Value = [math]::Min(100, [math]::Max(0, [int]$c.Sharpness))
-    $script:MonRows['Gamma'].Chk.Checked = [bool]$c.UseGamma;           $tbGam.Value = [math]::Min(160, [math]::Max(80, [int]([double]$c.Gamma * 100)))
-    $chkHz.Checked = [bool]$c.ForceMaxHz
-    Update-MonLabels
+function Update-MonStateView {
+    if ($script:MonTest) { $btnMonTest.Text = 'Quitar prueba' } else { $btnMonTest.Text = 'Probar' }
+    if ((Get-AudioTaskState) -eq 'off') { $lblMonAuto.Text = "Para que cambie solo al jugar, activa el 'Modo juego automático' en la pestaña 7."; $lblMonAuto.ForeColor = $Warn }
+    elseif ($chkMonAuto.Checked) { $lblMonAuto.Text = "Activo: al abrir R6 pone '$($cbGameProf.Text)'; al cerrarlo: $($cbAfterProf.Text.ToLower())."; $lblMonAuto.ForeColor = $Good }
+    else { $lblMonAuto.Text = 'El modo juego no tocará el monitor.'; $lblMonAuto.ForeColor = $Muted }
 }
+function Initialize-MonitorTab([bool]$rescan, [bool]$reload = $true) {
+    if ($reload -or -not $script:MonCfg) { $script:MonCfg = Get-MonitorCfg }
+    if ($rescan -or -not $script:MonSup) {
+        $cbMon.Items.Clear(); [void]$cbMon.Items.Add('Todos los monitores')
+        foreach ($m in @(Get-Monitors)) { if ($cbMon.Items.IndexOf($m.Name) -lt 0) { [void]$cbMon.Items.Add($m.Name) } }
+        $ix = 0; if ($script:MonCfg.Monitor -and $script:MonCfg.Monitor -ne '*') { $ix = [math]::Max(0, $cbMon.Items.IndexOf([string]$script:MonCfg.Monitor)) }
+        $script:MonLoading = $true; $cbMon.SelectedIndex = $ix; $script:MonLoading = $false
+        $script:MonSup = Get-MonSupport (Get-MonFilter)
+    }
+    Update-MonSupportView
+    Update-ProfileLists ([string]$script:MonCfg.GameProfile)
+    Update-MonStateView
+}
+function Save-MonitorUi {
+    [void](Read-MonProfileUi)
+    $script:MonCfg.Monitor = (Get-MonFilter)
+    $script:MonCfg.Enabled = [bool]$chkMonAuto.Checked
+    if ($cbGameProf.SelectedIndex -ge 0) { $script:MonCfg.GameProfile = [string]$cbGameProf.Text }
+    if ($cbAfterProf.SelectedIndex -le 0) { $script:MonCfg.AfterGame = 'restore' } else { $script:MonCfg.AfterGame = [string]$cbAfterProf.Text }
+    Save-MonitorCfg $script:MonCfg
+}
+
+foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Gamma', 'Red', 'Green', 'Blue') { $script:MonRows[$k].Bar.Add_ValueChanged({ Update-MonLabels }) }
+$cbProf.Add_SelectedIndexChanged({ if (-not $script:MonLoading) { Show-MonProfile (Get-CurrentMonProfile) } })
+$cbProf.Add_DropDown({ [void](Read-MonProfileUi) })
+$cbMon.Add_SelectedIndexChanged({ if (-not $script:MonLoading) { $tpMon.Cursor = 'WaitCursor'; $script:MonSup = Get-MonSupport (Get-MonFilter); Update-MonSupportView; Show-MonProfile (Get-CurrentMonProfile); $tpMon.Cursor = 'Default' } })
+$cbGameProf.Add_SelectedIndexChanged({ Update-MonStateView })
+$cbAfterProf.Add_SelectedIndexChanged({ Update-MonStateView })
+$chkMonAuto.Add_CheckedChanged({ Update-MonStateView })
+$btnMonScan.Add_Click({ $tpMon.Cursor = 'WaitCursor'; [void](Read-MonProfileUi); Initialize-MonitorTab $true $false; $tpMon.Cursor = 'Default' })
+$btnMonTips.Add_Click({ Show-Msg $monTips })
+
+function Add-MonProfile($p) {
+    $names = @($script:MonCfg.Profiles | ForEach-Object { $_.Name })
+    $base = $p.Name; $n = 2
+    while ($names -contains $p.Name) { $p.Name = "$base $n"; $n++ }
+    $script:MonCfg.Profiles = @($script:MonCfg.Profiles) + @($p)
+    Update-ProfileLists $p.Name
+}
+$btnProfNew.Add_Click({ [void](Read-MonProfileUi); Add-MonProfile (New-MonProfile 'Perfil nuevo') })
+$btnProfCopy.Add_Click({ $c = Read-MonProfileUi; if ($c) { $p = Complete-MonProfile ($c | ConvertTo-Json | ConvertFrom-Json); $p.Name = "$($c.Name) (copia)"; Add-MonProfile $p } })
+$btnProfFromCur.Add_Click({
+    [void](Read-MonProfileUi)
+    $name = "Mis valores $(Get-Date -Format 'dd-MM HH.mm')"
+    Add-MonProfile (New-MonProfileFromCurrent $name $script:MonSup)
+    Log "  Perfil '$name' creado con los valores actuales del monitor."
+})
+$btnProfDel.Add_Click({
+    $p = Get-CurrentMonProfile
+    if (-not $p) { return }
+    if (@($script:MonCfg.Profiles).Count -le 1) { Show-Msg 'Debe quedar al menos un perfil.'; return }
+    if (-not (Ask "¿Borrar el perfil '$($p.Name)'?")) { return }
+    $script:MonCfg.Profiles = @($script:MonCfg.Profiles | Where-Object { $_ -ne $p })
+    if ($script:MonCfg.GameProfile -eq $p.Name) { $script:MonCfg.GameProfile = @($script:MonCfg.Profiles)[0].Name }
+    if ($script:MonCfg.AfterGame -eq $p.Name) { $script:MonCfg.AfterGame = 'restore' }
+    Update-ProfileLists ''
+})
+$txtProfName.Add_Leave({
+    $p = Get-CurrentMonProfile; $new = $txtProfName.Text.Trim()
+    if (-not $p -or -not $new -or $new -eq $p.Name) { return }
+    if (@($script:MonCfg.Profiles | Where-Object { $_.Name -eq $new }).Count -gt 0) { Show-Msg 'Ya hay un perfil con ese nombre.'; $txtProfName.Text = $p.Name; return }
+    if ($script:MonCfg.GameProfile -eq $p.Name) { $script:MonCfg.GameProfile = $new }
+    if ($script:MonCfg.AfterGame -eq $p.Name) { $script:MonCfg.AfterGame = $new }
+    $p.Name = $new
+    Update-ProfileLists $new
+})
 
 $btnHzMax.Add_Click({
     $ri = Get-RefreshInfo
@@ -2719,28 +3006,33 @@ $btnHzMax.Add_Click({
     $r = -1; try { $r = [R6PBM.Mon]::SetRefresh($ri.Max, $true) } catch {}
     if ($r -eq 0) { Log "  Monitor en $($ri.Max) Hz (guardado en Windows)."; Show-Msg "Listo: tu monitor quedó en $($ri.Max) Hz." }
     else { Show-Msg "Windows no aceptó $($ri.Max) Hz. Cámbialo en Configuración > Pantalla > Pantalla avanzada > Frecuencia de actualización." 'Warning' }
-    Update-MonitorView
+    Update-MonSupportView
 })
 $btnMonTest.Add_Click({
     if ($script:MonTest) { Stop-MonitorTest; Log '  Prueba del monitor quitada.' }
-    else { Start-MonitorTest (Get-MonitorCfgFromUi); Log '  Probando el perfil del monitor (pulsa "Quitar prueba" para volver).' }
-    Update-MonitorView
+    else { $p = Read-MonProfileUi; if ($p) { $tpMon.Cursor = 'WaitCursor'; Start-MonitorTest $p (Get-MonFilter); $tpMon.Cursor = 'Default'; Log "  Probando '$($p.Name)' (pulsa 'Quitar prueba' para volver)." } }
+    Update-MonStateView
+})
+$btnMonApply.Add_Click({
+    if ($script:MonTest) { Stop-MonitorTest }
+    $p = Read-MonProfileUi
+    if ($p) { $tpMon.Cursor = 'WaitCursor'; Invoke-MonProfileNow $p (Get-MonFilter); $tpMon.Cursor = 'Default'; Log "  Perfil '$($p.Name)' aplicado al monitor." }
+    Update-MonStateView
 })
 $btnGammaReset.Add_Click({ try { [void][R6PBM.Mon]::SetGamma(1.0); Log '  Gamma de la pantalla regresada a normal.' } catch {} })
 $btnMonSave.Add_Click({
     if ($script:MonTest) { Stop-MonitorTest }
-    $c = Get-MonitorCfgFromUi
-    Save-MonitorCfg $c
-    Log "  Perfil del monitor guardado (brillo $(if ($c.UseBrightness) { "$($c.Brightness)%" } else { 'sin cambio' }), sombras $(if ($c.UseGamma) { $c.Gamma } else { 'sin cambio' }))."
+    Save-MonitorUi
+    Log "  Perfiles del monitor guardados ($(@($script:MonCfg.Profiles).Count)). Al jugar: '$($script:MonCfg.GameProfile)'."
     if ((Get-AudioTaskState) -ne 'off') {
         try { Enable-AudioAuto } catch {}
-        Show-Msg 'Perfil guardado. Se pondrá solo cada vez que abras R6 y se quitará al cerrarlo.'
+        Show-Msg "Perfiles guardados.`n`nAl abrir R6 se pondrá '$($script:MonCfg.GameProfile)' y al cerrarlo: $($cbAfterProf.Text.ToLower())."
     } else {
-        Show-Msg "Perfil guardado.`n`nPara que se ponga solo al jugar, ve a la pestaña 7 y pulsa 'ACTIVAR AUTOMÁTICO'."
+        Show-Msg "Perfiles guardados.`n`nPara que cambie solo al jugar, ve a la pestaña 7 y pulsa 'ACTIVAR AUTOMÁTICO'."
     }
-    Update-MonitorView
+    Update-MonStateView
 })
-$tpMon.Add_Enter({ Load-MonitorUi; Update-MonitorView })
+$tpMon.Add_Enter({ if (-not $script:MonCfg) { $tpMon.Cursor = 'WaitCursor'; Initialize-MonitorTab $true; $tpMon.Cursor = 'Default' } else { Update-MonStateView } })
 $form.Add_FormClosing({ if ($script:MonTest) { Stop-MonitorTest } })
 
 $btnPlay.Add_Click({
@@ -2801,7 +3093,7 @@ if ($TestMode) {
         'Aprendido'         = { Update-LearnedList }
         'Salidas de audio'  = { Update-OutputList }
         'Audio'             = { Update-AudioView }
-        'Monitor'           = { Load-MonitorUi; Update-MonitorView; [void](Get-MonitorCfgFromUi); [void](Get-RefreshInfo) }
+        'Monitor'           = { Initialize-MonitorTab $true; [void](Read-MonProfileUi); foreach ($i in 0..($cbProf.Items.Count - 1)) { $cbProf.SelectedIndex = $i }; [void](Get-RefreshInfo) }
         'Config. de audio'  = { [void](Get-AudioCfgFromUi); [void](Get-AudioCfg); [void](Get-DuckingOff) }
         'Pros'              = { foreach ($i in 0..($lbPros.Items.Count - 1)) { $lbPros.SelectedIndex = $i } }
         'Lanzador'          = { [void](Get-R6Launcher) }

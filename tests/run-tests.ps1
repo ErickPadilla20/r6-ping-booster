@@ -16,11 +16,11 @@ Check 'El script no tiene errores de sintaxis' ($err.Count -eq 0) (($err | ForEa
 
 # 2. Cargar funciones y datos (sin la ventana)
 $funcs = 'Convert-Sens','Set-IniKeys','Get-ProChanges','Format-Inv','Get-IniMap','Complete-Learn','Get-LearnedValue','Get-ProText',
-         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion','Get-EqText'
+         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion','Get-EqText','ConvertFrom-MonCaps','New-MonProfile','Get-DefaultMonProfiles','Complete-MonProfile','Get-MonitorCfg','Save-MonitorCfg'
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $funcs -contains $args[0].Name }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
-$vars = '^\$(Pros|QualityMap|FilterMap|AAMap|GfxNames|AdsKeys|LearnItems|RegionNames|FallbackDataCenters|VolCs|MonCs|WatcherBody|EqPresets|AspectRatios|AppVersion)$'
+$vars = '^\$(Pros|QualityMap|FilterMap|AAMap|GfxNames|AdsKeys|LearnItems|RegionNames|FallbackDataCenters|VolCs|MonCs|MonProfileFns|WatcherBody|EqPresets|AspectRatios|AppVersion)$'
 foreach ($a in $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -match $vars }) {
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -95,14 +95,40 @@ Check 'Comentarios de regiones intactos' ([IO.File]::ReadAllText($ini) -match ';
 Check 'Saltos de línea CRLF conservados' ([IO.File]::ReadAllText($ini) -match "`r`n" -and -not ([IO.File]::ReadAllText($ini) -match "[^`r]`n"))
 foreach ($p in $Pros) { Check "Texto de $($p.Name) se genera" ((Get-ProText $p 800 $true).Length -gt 200) }
 
-# 6. Bufferbloat y versiones
+# 6. Perfiles del monitor
+. ([scriptblock]::Create($MonProfileFns))
+$c1 = ConvertFrom-MonCaps '(prot(monitor)type(LCD)model(XL2546K)cmds(01 02 03 07 0C)vcp(02 04 05 08 10 12 14(05 06 08 0B) 16 18 1A 60(0F 11 12) 87 DC(00 03 05 0B))mccs_ver(2.2))'
+Check 'Capacidades con espacios: modelo' ($c1.Model -eq 'XL2546K')
+Check 'Capacidades con espacios: brillo, nitidez y colores' ($c1.Codes.ContainsKey(0x10) -and $c1.Codes.ContainsKey(0x87) -and $c1.Codes.ContainsKey(0x16))
+Check 'Capacidades con espacios: modos de imagen' ((@($c1.Codes[0xDC]) -join ',') -eq '0,3,5,11') (@($c1.Codes[0xDC]) -join ',')
+Check 'Capacidades con espacios: temperaturas' ((@($c1.Codes[0x14]) -join ',') -eq '5,6,8,11')
+$c2 = ConvertFrom-MonCaps '(prot(monitor)type(LED)model(25UM65)cmds(01 02 03 0C E3 F3)vcp(0203(10 00)0405080B0C101214(05 07 08 0B) 16181A5260(03 04)6C6E7087ACAEB6C0C6C8C9D6(01 04)DFE4E5E6E7E8E9EAEBED(00 10 20 40)EE(00 01)FE(01 02 03)FF)mswhql(1)mccs_ver(2.1))'
+Check 'Capacidades compactas (LG): modelo' ($c2.Model -eq '25UM65')
+Check 'Capacidades compactas: brillo/contraste/nitidez/RGB' ($c2.Codes.ContainsKey(0x10) -and $c2.Codes.ContainsKey(0x12) -and $c2.Codes.ContainsKey(0x87) -and $c2.Codes.ContainsKey(0x1A))
+Check 'Capacidades compactas: temperaturas 05 07 08 0B' ((@($c2.Codes[0x14]) -join ',') -eq '5,7,8,11') (@($c2.Codes[0x14]) -join ',')
+Check 'Capacidades compactas: sin modo de imagen' (-not $c2.Codes.ContainsKey(0xDC))
+Check 'Capacidades vacías no truenan' ((ConvertFrom-MonCaps '').Codes.Count -eq 0)
+$defs = @(Get-DefaultMonProfiles)
+Check 'Trae 4 perfiles de inicio' ($defs.Count -eq 4 -and $defs[0].Name -eq 'Competitivo R6' -and $defs[0].UseGamma)
+$MonitorFile = Join-Path ([IO.Path]::GetTempPath()) ("mon-" + [guid]::NewGuid() + '.json')
+'{"Enabled":true,"UseBrightness":true,"Brightness":77,"UseGamma":true,"Gamma":1.3,"ForceMaxHz":true}' | Set-Content $MonitorFile
+$mc = Get-MonitorCfg
+Check 'Migra el perfil de la versión 1.8.0' ($mc.Version -eq 2 -and $mc.GameProfile -eq 'Mi perfil R6' -and @($mc.Profiles)[0].Brightness -eq 77 -and @($mc.Profiles).Count -eq 5)
+Check 'Perfil migrado conserva campos nuevos' ($null -ne @($mc.Profiles)[0].UseRGB -and @($mc.Profiles)[0].Red -eq 100)
+$mc.AfterGame = 'Escritorio'; Save-MonitorCfg $mc
+$mc2 = Get-MonitorCfg
+Check 'Guarda y lee varios perfiles' (@($mc2.Profiles).Count -eq 5 -and $mc2.AfterGame -eq 'Escritorio')
+Check 'Busca perfil por nombre' ((Find-MonProfile $mc2 'Noche (cuarto oscuro)').Brightness -eq 55)
+Remove-Item $MonitorFile -Force
+
+# 7. Bufferbloat y versiones
 Check 'Calificación bufferbloat' ((Get-BloatGrade 3) -eq 'A+' -and (Get-BloatGrade 45) -eq 'B' -and (Get-BloatGrade 500) -eq 'F')
 Check 'Detecta versión nueva' ((Test-NewerVersion '1.7.0' '1.6.0') -and -not (Test-NewerVersion '1.6.0' '1.6.0') -and -not (Test-NewerVersion 'basura' '1.6.0'))
 $vt = Join-Path $root 'version.txt'
 Check 'version.txt coincide con la app' ((Test-Path $vt) -and ((Get-Content $vt -Raw).Trim() -eq $AppVersion)) "app $AppVersion"
 
-# 7. Código de Windows (compila y responde en Windows real)
-$wt = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n" + $WatcherBody
+# 8. Código de Windows (compila y responde en Windows real)
+$wt = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n`$MonProfileFns = @'`r`n" + $MonProfileFns + "`r`n'@`r`n" + $WatcherBody
 $e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($wt, [ref]$null, [ref]$e2)
 Check 'El vigilante del modo juego no tiene errores' ($e2.Count -eq 0)
 try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop; Check 'Código de audio de Windows compila' $true } catch { Check 'Código de audio de Windows compila' $false $_.Exception.Message }
