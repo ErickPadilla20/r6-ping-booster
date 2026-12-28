@@ -22,6 +22,336 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+# Controles visuales propios: botones redondeados, casillas, deslizadores, tarjetas, navegación
+$UiCs = @'
+using System;
+using System.Drawing;
+using System.Drawing.Drawing2D;
+using System.Runtime.InteropServices;
+using System.Windows.Forms;
+
+namespace R6PBUI {
+    public static class Gfx {
+        public static Color Accent = Color.FromArgb(245, 166, 35);
+        public static GraphicsPath Round(RectangleF r, float rad) {
+            GraphicsPath p = new GraphicsPath();
+            float d = Math.Min(rad * 2, Math.Min(r.Width, r.Height));
+            if (d < 1) { p.AddRectangle(r); return p; }
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddArc(r.Right - d, r.Bottom - d, d, d, 0, 90);
+            p.AddArc(r.X, r.Bottom - d, d, d, 90, 90);
+            p.CloseFigure();
+            return p;
+        }
+        public static GraphicsPath RoundTop(RectangleF r, float rad) {
+            GraphicsPath p = new GraphicsPath();
+            float d = rad * 2;
+            p.AddArc(r.X, r.Y, d, d, 180, 90);
+            p.AddArc(r.Right - d, r.Y, d, d, 270, 90);
+            p.AddLine(r.Right, r.Bottom, r.X, r.Bottom);
+            p.CloseFigure();
+            return p;
+        }
+        public static Color ParentBack(Control c) {
+            Control p = c.Parent;
+            while (p != null) {
+                if (p.BackColor.A == 255) return p.BackColor;
+                p = p.Parent;
+            }
+            return Color.FromArgb(24, 26, 32);
+        }
+        public static Color Mix(Color a, Color b, double t) {
+            return Color.FromArgb(
+                (int)(a.R + (b.R - a.R) * t), (int)(a.G + (b.G - a.G) * t), (int)(a.B + (b.B - a.B) * t));
+        }
+        public static bool HasFont(string name) {
+            foreach (FontFamily f in FontFamily.Families) { if (f.Name == name) return true; }
+            return false;
+        }
+
+        [DllImport("uxtheme.dll", CharSet = CharSet.Unicode)]
+        static extern int SetWindowTheme(IntPtr hwnd, string app, string idList);
+        [DllImport("dwmapi.dll")]
+        static extern int DwmSetWindowAttribute(IntPtr hwnd, int attr, ref int val, int size);
+
+        // Barras de desplazamiento y controles en modo oscuro (Windows 10 1809+)
+        public static void DarkTree(Control root) {
+            foreach (Control c in root.Controls) {
+                try {
+                    if (c is TextBoxBase || c is ListView || c is ListBox || c is ScrollableControl || c is TreeView)
+                        SetWindowTheme(c.Handle, "DarkMode_Explorer", null);
+                    else if (c is ComboBox)
+                        SetWindowTheme(c.Handle, "DarkMode_CFD", null);
+                } catch { }
+                if (c.HasChildren) DarkTree(c);
+            }
+        }
+        // Barra de título oscura (Windows 10 20H1+ / Windows 11)
+        public static void DarkTitle(Form f) {
+            try {
+                int on = 1;
+                if (DwmSetWindowAttribute(f.Handle, 20, ref on, 4) != 0) DwmSetWindowAttribute(f.Handle, 19, ref on, 4);
+                int col = 0x00201A18; // COLORREF (BGR): título del mismo color que el fondo (Windows 11)
+                DwmSetWindowAttribute(f.Handle, 35, ref col, 4);
+            } catch { }
+        }
+    }
+
+    // Botón plano con esquinas redondeadas y suavizadas
+    public class Btn : Button {
+        public int Radius = 6;
+        protected bool hov, down;
+        public Btn() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            FlatStyle = FlatStyle.Flat; FlatAppearance.BorderSize = 0;
+        }
+        protected override void OnMouseEnter(EventArgs e) { hov = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hov = false; down = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseDown(MouseEventArgs e) { down = true; Invalidate(); base.OnMouseDown(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { down = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+        protected Color FillColor(Color pb) {
+            Color c = BackColor;
+            if (!Enabled) return Gfx.Mix(c, pb, 0.55);
+            if (down && FlatAppearance.MouseDownBackColor != Color.Empty) return FlatAppearance.MouseDownBackColor;
+            if (hov && FlatAppearance.MouseOverBackColor != Color.Empty) return FlatAppearance.MouseOverBackColor;
+            if (hov) return Gfx.Mix(c, Color.White, 0.1);
+            return c;
+        }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            Color pb = Gfx.ParentBack(this);
+            g.Clear(pb);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            Color c = FillColor(pb);
+            using (GraphicsPath p = Gfx.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Radius))
+            using (SolidBrush b = new SolidBrush(c)) { g.FillPath(b, p); }
+            if (Focused && ShowFocusCues) {
+                using (GraphicsPath p = Gfx.Round(new RectangleF(1.5f, 1.5f, Width - 3.5f, Height - 3.5f), Radius - 1))
+                using (Pen pen = new Pen(Color.FromArgb(120, 255, 255, 255), 1)) { g.DrawPath(pen, p); }
+            }
+            Color fc = Enabled ? ForeColor : Gfx.Mix(ForeColor, c, 0.55);
+            TextFormatFlags fl = TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis;
+            if (TextAlign == ContentAlignment.MiddleLeft) fl |= TextFormatFlags.Left; else fl |= TextFormatFlags.HorizontalCenter;
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(6, 0, Width - 12, Height), fc, fl);
+        }
+    }
+
+    // Botón de la barra de navegación: ícono + nombre; el activo se une al contenido
+    public class NavBtn : Btn {
+        public string Glyph = "";
+        public Font GlyphFont;
+        public bool Active;
+        public Color ActiveBack = Color.FromArgb(34, 37, 46);
+        public Color TextColor = Color.FromArgb(230, 232, 238);
+        public Color MutedColor = Color.FromArgb(150, 156, 170);
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            Color pb = Gfx.ParentBack(this);
+            g.Clear(pb);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            RectangleF r = new RectangleF(0, 0, Width - 0.5f, Height);
+            if (Active) {
+                using (GraphicsPath p = Gfx.RoundTop(r, 7)) using (SolidBrush b = new SolidBrush(ActiveBack)) { g.FillPath(b, p); }
+                using (GraphicsPath p = Gfx.Round(new RectangleF(10, 0, Width - 20, 3), 1.5f)) using (SolidBrush b = new SolidBrush(Gfx.Accent)) { g.FillPath(b, p); }
+            } else if (hov) {
+                using (GraphicsPath p = Gfx.RoundTop(new RectangleF(0, 3, Width - 0.5f, Height - 3), 7))
+                using (SolidBrush b = new SolidBrush(Gfx.Mix(pb, ActiveBack, 0.6))) { g.FillPath(b, p); }
+            }
+            Color ic = Active ? Gfx.Accent : (hov ? TextColor : MutedColor);
+            Color tc = Active ? TextColor : (hov ? TextColor : MutedColor);
+            TextFormatFlags fl = TextFormatFlags.NoPadding | TextFormatFlags.SingleLine;
+            Size ts = TextRenderer.MeasureText(g, Text, Font, Size.Empty, fl);
+            Size gs = Size.Empty;
+            bool icon = GlyphFont != null && Glyph.Length > 0;
+            if (icon) gs = TextRenderer.MeasureText(g, Glyph, GlyphFont, Size.Empty, fl);
+            int gap = icon ? 7 : 0;
+            int total = gs.Width + gap + ts.Width;
+            int x = Math.Max(4, (Width - total) / 2);
+            int cy = Height / 2 + 1;
+            if (icon) TextRenderer.DrawText(g, Glyph, GlyphFont, new Point(x, cy - gs.Height / 2), ic, fl);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(x + gs.Width + gap, cy - ts.Height / 2, Width - x - gs.Width - gap - 2, ts.Height), tc, fl | TextFormatFlags.EndEllipsis);
+        }
+    }
+
+    // Casilla con caja redondeada; con Appearance=Button se ve como botón que se queda prendido
+    public class Chk : CheckBox {
+        bool hov;
+        public Chk() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            Cursor = Cursors.Hand;
+        }
+        protected override void OnMouseEnter(EventArgs e) { hov = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hov = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            Color pb = BackColor.A == 255 ? BackColor : Gfx.ParentBack(this);
+            g.Clear(pb);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            bool usable = Enabled && AutoCheck;
+            if (Appearance == Appearance.Button) {
+                Color c = BackColor.A == 255 ? BackColor : Color.FromArgb(48, 52, 64);
+                if (Checked && FlatAppearance.CheckedBackColor != Color.Empty) c = FlatAppearance.CheckedBackColor;
+                else if (hov && usable) c = Gfx.Mix(c, Color.White, 0.1);
+                Color pp = Gfx.ParentBack(this);
+                g.Clear(pp);
+                using (GraphicsPath p = Gfx.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), 6))
+                using (SolidBrush b = new SolidBrush(c)) { g.FillPath(b, p); }
+                Color bfc = Checked ? Color.Black : ForeColor;
+                TextRenderer.DrawText(g, (Checked ? "\u25CF  " : "") + Text, Font, ClientRectangle, bfc,
+                    TextFormatFlags.HorizontalCenter | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis);
+                return;
+            }
+            int s = 16;
+            int y = (Height - s) / 2;
+            RectangleF box = new RectangleF(1.5f, y + 0.5f, s - 1, s - 1);
+            Color dim = Color.FromArgb(95, 100, 115);
+            using (GraphicsPath p = Gfx.Round(box, 4)) {
+                if (Checked) {
+                    Color f = usable ? Gfx.Accent : Gfx.Mix(Gfx.Accent, pb, 0.6);
+                    using (SolidBrush b = new SolidBrush(f)) g.FillPath(b, p);
+                    using (Pen pen = new Pen(Color.FromArgb(25, 25, 25), 2f)) {
+                        pen.StartCap = LineCap.Round; pen.EndCap = LineCap.Round; pen.LineJoin = LineJoin.Round;
+                        g.DrawLines(pen, new PointF[] { new PointF(box.X + 3.5f, box.Y + 7.8f), new PointF(box.X + 6.5f, box.Y + 10.8f), new PointF(box.X + 11.5f, box.Y + 4.5f) });
+                    }
+                } else {
+                    using (SolidBrush b = new SolidBrush(Gfx.Mix(pb, Color.Black, 0.25))) g.FillPath(b, p);
+                    Color bc = !usable ? Gfx.Mix(dim, pb, 0.4) : (hov ? Gfx.Accent : Color.FromArgb(110, 116, 134));
+                    using (Pen pen = new Pen(bc, 1.2f)) g.DrawPath(pen, p);
+                }
+            }
+            Color tc = Enabled ? ForeColor : dim;
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(s + 7, 0, Width - s - 7, Height), tc,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        }
+    }
+
+    // Deslizador moderno (reemplaza al TrackBar azul de Windows)
+    public class Slider : Control {
+        int min = 0, max = 10, val = 0;
+        bool drag, hov;
+        public int TickFrequency { get; set; }
+        public TickStyle TickStyle { get; set; }
+        public int SmallChange { get; set; }
+        public int LargeChange { get; set; }
+        public Color FillColor = Gfx.Accent;
+        public event EventHandler ValueChanged;
+        public event EventHandler Scroll;
+        public Slider() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.Selectable | ControlStyles.SupportsTransparentBackColor, true);
+            TabStop = true; Cursor = Cursors.Hand; SmallChange = 1; LargeChange = 5;
+            Size = new Size(200, 26);
+        }
+        public int Minimum { get { return min; } set { min = value; if (max < min) max = min; Value = val; Invalidate(); } }
+        public int Maximum { get { return max; } set { max = value; if (min > max) min = max; Value = val; Invalidate(); } }
+        public int Value {
+            get { return val; }
+            set {
+                int v = Math.Max(min, Math.Min(max, value));
+                if (v != val) { val = v; Invalidate(); if (ValueChanged != null) ValueChanged(this, EventArgs.Empty); }
+            }
+        }
+        const int Pad = 9;
+        float Pos() { return max == min ? Pad : Pad + (float)(val - min) / (max - min) * (Width - 2 * Pad); }
+        void SetFromX(int x) {
+            if (Width <= 2 * Pad) return;
+            double t = Math.Max(0, Math.Min(1, (x - Pad) / (double)(Width - 2 * Pad)));
+            int old = val;
+            Value = min + (int)Math.Round(t * (max - min));
+            if (val != old && Scroll != null) Scroll(this, EventArgs.Empty);
+        }
+        protected override void OnMouseDown(MouseEventArgs e) { if (!Enabled) return; Focus(); drag = true; Capture = true; SetFromX(e.X); base.OnMouseDown(e); }
+        protected override void OnMouseMove(MouseEventArgs e) { if (drag) SetFromX(e.X); base.OnMouseMove(e); }
+        protected override void OnMouseUp(MouseEventArgs e) { drag = false; Capture = false; Invalidate(); base.OnMouseUp(e); }
+        protected override void OnMouseEnter(EventArgs e) { hov = true; Invalidate(); base.OnMouseEnter(e); }
+        protected override void OnMouseLeave(EventArgs e) { hov = false; Invalidate(); base.OnMouseLeave(e); }
+        protected override void OnMouseWheel(MouseEventArgs e) {
+            if (!Enabled) return;
+            int old = val; Value = val + (e.Delta > 0 ? SmallChange : -SmallChange);
+            if (val != old && Scroll != null) Scroll(this, EventArgs.Empty);
+        }
+        protected override bool IsInputKey(Keys k) { return k == Keys.Left || k == Keys.Right || k == Keys.Up || k == Keys.Down || base.IsInputKey(k); }
+        protected override void OnKeyDown(KeyEventArgs e) {
+            int old = val;
+            if (e.KeyCode == Keys.Left || e.KeyCode == Keys.Down) Value = val - SmallChange;
+            else if (e.KeyCode == Keys.Right || e.KeyCode == Keys.Up) Value = val + SmallChange;
+            else if (e.KeyCode == Keys.PageDown) Value = val - LargeChange;
+            else if (e.KeyCode == Keys.PageUp) Value = val + LargeChange;
+            if (val != old && Scroll != null) Scroll(this, EventArgs.Empty);
+            base.OnKeyDown(e);
+        }
+        protected override void OnEnabledChanged(EventArgs e) { Invalidate(); base.OnEnabledChanged(e); }
+        protected override void OnGotFocus(EventArgs e) { Invalidate(); base.OnGotFocus(e); }
+        protected override void OnLostFocus(EventArgs e) { Invalidate(); base.OnLostFocus(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            Color pb = BackColor.A == 255 ? BackColor : Gfx.ParentBack(this);
+            g.Clear(pb);
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            float cy = Height / 2f;
+            float x = Pos();
+            Color track = Gfx.Mix(pb, Color.White, 0.12);
+            Color fill = Enabled ? FillColor : Gfx.Mix(Color.FromArgb(120, 125, 140), pb, 0.3);
+            using (GraphicsPath p = Gfx.Round(new RectangleF(Pad, cy - 2.5f, Width - 2 * Pad, 5), 2.5f)) using (SolidBrush b = new SolidBrush(track)) g.FillPath(b, p);
+            if (x > Pad + 1) using (GraphicsPath p = Gfx.Round(new RectangleF(Pad, cy - 2.5f, x - Pad, 5), 2.5f)) using (SolidBrush b = new SolidBrush(fill)) g.FillPath(b, p);
+            float r = (drag || hov || Focused) && Enabled ? 8f : 7f;
+            if (Enabled && (drag || Focused)) using (SolidBrush b = new SolidBrush(Color.FromArgb(60, fill))) g.FillEllipse(b, x - r - 3, cy - r - 3, 2 * r + 6, 2 * r + 6);
+            using (SolidBrush b = new SolidBrush(Enabled ? Color.FromArgb(240, 242, 246) : Color.FromArgb(110, 114, 126))) g.FillEllipse(b, x - r, cy - r, 2 * r, 2 * r);
+            using (Pen pen = new Pen(fill, 2f)) g.DrawEllipse(pen, x - r + 1, cy - r + 1, 2 * r - 2, 2 * r - 2);
+        }
+    }
+
+    // Tarjeta: panel con esquinas redondeadas
+    public class Card : Panel {
+        public int Radius = 10;
+        public Color BorderColor = Color.Empty;
+        public Card() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer | ControlStyles.ResizeRedraw, true);
+        }
+        protected override void OnPaintBackground(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            g.Clear(Gfx.ParentBack(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = Gfx.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), Radius)) {
+                using (SolidBrush b = new SolidBrush(BackColor)) g.FillPath(b, p);
+                if (BorderColor != Color.Empty) using (Pen pen = new Pen(BorderColor, 1f)) g.DrawPath(pen, p);
+            }
+        }
+    }
+
+    // Etiqueta tipo "píldora" con un punto de color
+    public class Badge : Control {
+        public Color DotColor = Color.Gray;
+        public Color PillColor = Color.FromArgb(40, 44, 54);
+        public Badge() {
+            SetStyle(ControlStyles.UserPaint | ControlStyles.AllPaintingInWmPaint | ControlStyles.OptimizedDoubleBuffer |
+                     ControlStyles.ResizeRedraw | ControlStyles.SupportsTransparentBackColor, true);
+            BackColor = Color.Transparent;
+        }
+        protected override void OnTextChanged(EventArgs e) { Invalidate(); base.OnTextChanged(e); }
+        protected override void OnPaint(PaintEventArgs e) {
+            Graphics g = e.Graphics;
+            g.Clear(Gfx.ParentBack(this));
+            g.SmoothingMode = SmoothingMode.AntiAlias;
+            using (GraphicsPath p = Gfx.Round(new RectangleF(0.5f, 0.5f, Width - 1.5f, Height - 1.5f), (Height - 1) / 2f))
+            using (SolidBrush b = new SolidBrush(PillColor)) g.FillPath(b, p);
+            float d = 8f;
+            using (SolidBrush b = new SolidBrush(Color.FromArgb(70, DotColor))) g.FillEllipse(b, 9, Height / 2f - d / 2 - 2, d + 4, d + 4);
+            using (SolidBrush b = new SolidBrush(DotColor)) g.FillEllipse(b, 11, Height / 2f - d / 2, d, d);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(26, 0, Width - 30, Height), ForeColor,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+        }
+    }
+}
+'@
+if (-not ('R6PBUI.Btn' -as [type])) { Add-Type -TypeDefinition $UiCs -ReferencedAssemblies System.Windows.Forms, System.Drawing }
+
 # Solo una ventana de la app a la vez
 if (-not $TestMode) {
     $script:AppMutex = New-Object System.Threading.Mutex($false, 'Local\R6PingBoosterApp')
@@ -47,6 +377,10 @@ $Muted   = [System.Drawing.Color]::FromArgb(150, 156, 170)
 $Good    = [System.Drawing.Color]::FromArgb(80, 200, 120)
 $Warn    = [System.Drawing.Color]::FromArgb(240, 200, 60)
 $Bad     = [System.Drawing.Color]::FromArgb(235, 80, 80)
+$CardBg  = [System.Drawing.Color]::FromArgb(40, 44, 54)
+$LogBg   = [System.Drawing.Color]::FromArgb(19, 21, 26)
+$RowAlt  = [System.Drawing.Color]::FromArgb(29, 31, 38)
+$RowSel  = [System.Drawing.Color]::FromArgb(84, 64, 28)
 $Font     = New-Object System.Drawing.Font('Segoe UI', 9.5)
 $FontBold = New-Object System.Drawing.Font('Segoe UI', 9.5, [System.Drawing.FontStyle]::Bold)
 $FontSm   = New-Object System.Drawing.Font('Segoe UI', 8.5)
@@ -132,7 +466,17 @@ function Restore-All {
 # ==========================================================
 function Log([string]$msg) {
     $line = '[{0}] {1}' -f (Get-Date -Format 'HH:mm:ss'), $msg
-    if ($script:LogBox) { $script:LogBox.AppendText($line + "`r`n") }
+    if ($script:LogBox) {
+        $lb = $script:LogBox
+        $c = $script:Text
+        if ($msg -match '(?i)error|fall[óo]|falla|no se pudo|no pude|mal:') { $c = $script:Bad }
+        elseif ($msg -match '(?i)no respondi|aviso|ojo:|cuidado|degradad|todavía no') { $c = $script:Warn }
+        elseif ($msg -match '(?i)listo|aplicad|guardad|correct|activad|restaurad|✔|\bOK\b') { $c = $script:Good }
+        $lb.SelectionStart = $lb.TextLength; $lb.SelectionLength = 0
+        $lb.SelectionColor = $script:Muted; $lb.AppendText(('[{0}] ' -f (Get-Date -Format 'HH:mm:ss')))
+        $lb.SelectionColor = $c; $lb.AppendText($msg + "`n")
+        $lb.SelectionStart = $lb.TextLength; $lb.ScrollToCaret()
+    }
     Add-Content -Path $LogFile -Value $line -ErrorAction SilentlyContinue
     if ($TestMode) { Write-Host $line }
     if (Get-Command Update-Status -ErrorAction SilentlyContinue) { Update-Status }
@@ -346,7 +690,7 @@ $script:Opts = @(
     @{ Title='Ajustes TCP óptimos'; Rec=$true; Run={ Opt-Tcp }
        Desc='Restablece el auto-ajuste TCP y RSS a sus valores óptimos (corrige ajustes dañados).' },
     @{ Title='Usar el DNS más rápido'; Rec=$true; Run={ Opt-Dns }
-       Desc='Usa el DNS más rápido medido en la pestaña 1 (o Cloudflare si no mediste).' },
+       Desc='Usa el DNS más rápido medido en la sección Diagnóstico (o Cloudflare si no mediste).' },
     @{ Title='Limpiar caché DNS'; Rec=$true; Run={ Opt-Flush }
        Desc='Borra direcciones viejas guardadas que pueden causar conexiones lentas o fallidas.' },
     @{ Title='Plan de energía Alto rendimiento'; Rec=$true; Run={ Opt-Power }
@@ -673,12 +1017,12 @@ function Get-ProText($pro, [int]$myDpi, [bool]$adapt) {
     if ($pro.Gfx.Count -eq 0) { $t += "  No publicados (solo se copian mouse y FOV).$nl" }
     foreach ($k in $pro.Gfx.Keys) { $t += ("  {0,-34} {1}" -f $GfxNames[$k], $pro.Gfx[$k]) + $nl }
     $t += "$($nl)HAZLO A MANO$nl"
-    $t += "  · DPI y Hz: en el software de tu mouse (la pestaña 6 lo abre).$nl"
+    $t += "  · DPI y Hz: en el software de tu mouse (la sección Mouse/Res. lo abre).$nl"
     $pend = @()
     if (-not $script:Learned["aspect|$($pro.Aspect)"]) { $pend += "relación de aspecto $($pro.Aspect)" }
     if ($pro.Brightness -and -not $script:Learned['brightness']) { $pend += 'brillo' }
     if ($pro.RenderScaling -and -not $script:Learned['render']) { $pend += 'render scaling' }
-    if ($pend.Count -gt 0) { $t += "  · En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la pestaña 6 y se pondrán solos).$nl" }
+    if ($pend.Count -gt 0) { $t += "  · En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la sección Mouse/Res. y se pondrán solos).$nl" }
     if ($pro.Aspect -ne '16:9') { $t += "  · Estirado: en R6 NO hace falta resolución personalizada. Usa tu resolución nativa y el juego estira a $($pro.Aspect).$nl" }
     $t += "  · Teclas: $($pro.Name) no publica sus controles; los de R6 se cambian dentro del juego.$nl"
     return $t
@@ -1954,7 +2298,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.11.0'
+$AppVersion = '1.12.0'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -1981,7 +2325,7 @@ function New-Lbl($caption, $x, $y, $w, $h, $fnt = $null, $fg = $null) {
     return $l
 }
 function New-Btn($caption, $x, $y, $w = 210, $h = 38, [switch]$Primary) {
-    $b = New-Object System.Windows.Forms.Button
+    $b = New-Object R6PBUI.Btn
     $b.Text = $caption; $b.Location = New-Object System.Drawing.Point($x, $y)
     $b.Size = New-Object System.Drawing.Size($w, $h)
     $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Font = $FontBold
@@ -1996,6 +2340,25 @@ function New-Btn($caption, $x, $y, $w = 210, $h = 38, [switch]$Primary) {
         $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(84, 91, 110)
     }
     return $b
+}
+# Pone texto en un cuadro con formato: títulos en MAYÚSCULAS en naranja, viñetas y '>>' resaltados
+function Set-RichText($rtb, [string]$txt, [switch]$FirstIsTitle) {
+    $txt = $txt -replace "`r", ''
+    $rtb.Text = $txt
+    $boldF = New-Object System.Drawing.Font($rtb.Font, [System.Drawing.FontStyle]::Bold)
+    $pos = 0; $i = 0
+    foreach ($ln in ($txt -split "`n")) {
+        $t = $ln.Trim(); $col = $null; $f = $null
+        if ($t) {
+            if (($FirstIsTitle -and $i -eq 0) -or ($t -cmatch '^[A-ZÁÉÍÓÚÑÜ0-9][A-ZÁÉÍÓÚÑÜ0-9 /·:\-]{3,}(\s*\(.*\))?$')) { $col = $Accent; $f = $boldF }
+            elseif ($t.StartsWith('>>')) { $col = $Good }
+            elseif ($t -match '^Datos de ') { $col = $Muted }
+            if ($col) { $rtb.Select($pos, $ln.Length); $rtb.SelectionColor = $col; if ($f) { $rtb.SelectionFont = $f } }
+            if ($t.StartsWith('•')) { $rtb.Select(($pos + $ln.IndexOf('•')), 1); $rtb.SelectionColor = $Accent }
+        }
+        $pos += $ln.Length + 1; $i++
+    }
+    $rtb.Select(0, 0)
 }
 function New-Page($title) {
     $tp = New-Object System.Windows.Forms.TabPage
@@ -2014,11 +2377,29 @@ $form.BackColor = $Bg
 $form.ForeColor = $Text
 $form.Font = $Font
 
-$form.Controls.Add((New-Lbl 'R6 PING BOOSTER' 16 10 400 36 $FontHead $Accent))
-$form.Controls.Add((New-Lbl "Optimizador para Rainbow Six Siege  ·  v$AppVersion  ·  todo se puede revertir" 18 46 420 20 $FontSm $Muted))
-$script:lblStatus = New-Lbl '' 440 16 340 20 $FontSm $Muted
-$form.Controls.Add($script:lblStatus)
-$lblUpdate = New-Lbl '' 440 40 340 20 $FontBold $Good
+$form.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($form, $true, $null)
+$form.Controls.Add((New-Lbl 'R6 PING BOOSTER' 62 8 360 36 $FontHead $Accent))
+$form.Controls.Add((New-Lbl "Optimizador para Rainbow Six Siege  ·  v$AppVersion  ·  todo se puede revertir" 64 44 360 20 $FontSm $Muted))
+# Fondo del encabezado con degradado y el logo
+$form.Add_Paint({
+    param($s, $e)
+    $g = $e.Graphics; $k = $script:DpiScale; if (-not $k) { $k = 1.0 }
+    $r = New-Object System.Drawing.Rectangle(0, 0, $s.ClientSize.Width, [int](72 * $k))
+    $br = New-Object System.Drawing.Drawing2D.LinearGradientBrush($r, [System.Drawing.Color]::FromArgb(36, 40, 52), $Bg, 90.0)
+    $g.FillRectangle($br, $r); $br.Dispose()
+    if ($script:LogoBmp) {
+        $g.InterpolationMode = 'HighQualityBicubic'
+        $g.DrawImage($script:LogoBmp, [int](14 * $k), [int](12 * $k), [int](42 * $k), [int](42 * $k))
+    }
+})
+$script:lblStatus = New-Object R6PBUI.Badge
+$lblStatus.Location = New-Object System.Drawing.Point(430, 14); $lblStatus.Size = New-Object System.Drawing.Size(172, 26)
+$lblStatus.Font = $FontSm; $lblStatus.ForeColor = $Text
+$script:lblAutoBadge = New-Object R6PBUI.Badge
+$lblAutoBadge.Location = New-Object System.Drawing.Point(608, 14); $lblAutoBadge.Size = New-Object System.Drawing.Size(172, 26)
+$lblAutoBadge.Font = $FontSm; $lblAutoBadge.ForeColor = $Text
+$form.Controls.AddRange(@($script:lblStatus, $script:lblAutoBadge))
+$lblUpdate = New-Lbl '' 432 46 350 20 $FontBold $Good
 $lblUpdate.Cursor = [System.Windows.Forms.Cursors]::Hand
 $lblUpdate.Add_Click({ Start-Process $RepoUrl })
 $form.Controls.Add($lblUpdate)
@@ -2028,8 +2409,13 @@ $form.Controls.Add($btnPlay)
 $script:AudioOn = $false
 function Update-Status {
     if (-not $script:lblStatus) { return }
-    $aud = 'apagado'; if ($script:AudioOn) { $aud = 'ACTIVO' }
-    $script:lblStatus.Text = "Cambios aplicados: $($script:Backup.Count)  ·  Modo juego automático: $aud"
+    $n = $script:Backup.Count
+    if ($n -eq 0) { $script:lblStatus.Text = 'Sin cambios aplicados'; $script:lblStatus.DotColor = $Muted }
+    elseif ($n -eq 1) { $script:lblStatus.Text = '1 cambio aplicado'; $script:lblStatus.DotColor = $Good }
+    else { $script:lblStatus.Text = "$n cambios aplicados"; $script:lblStatus.DotColor = $Good }
+    if ($script:AudioOn) { $script:lblAutoBadge.Text = 'Modo juego: ACTIVO'; $script:lblAutoBadge.DotColor = $Good }
+    else { $script:lblAutoBadge.Text = 'Modo juego: apagado'; $script:lblAutoBadge.DotColor = $Muted }
+    $script:lblStatus.Invalidate(); $script:lblAutoBadge.Invalidate()
 }
 
 $script:tabs = New-Object System.Windows.Forms.TabControl
@@ -2064,22 +2450,26 @@ function Fit-Tabs {
 }
 
 # ---------- Registro ----------
-$form.Controls.Add((New-Lbl 'Registro de actividad' 14 542 300 20 $FontBold $Muted))
-$btnLogClear = New-Btn 'Limpiar' 806 539 74 22
+$logCard = New-Object R6PBUI.Card
+$logCard.Location = New-Object System.Drawing.Point(10, 540); $logCard.Size = New-Object System.Drawing.Size(954, 150)
+$logCard.BackColor = $LogBg
+$form.Controls.Add($logCard)
+$logCard.Controls.Add((New-Lbl 'REGISTRO DE ACTIVIDAD' 14 9 300 18 $FontBold $Muted))
+$btnLogClear = New-Btn 'Limpiar' 784 6 74 24
 $btnLogClear.Font = $FontSm
-$btnLogFolder = New-Btn 'Abrir carpeta' 884 539 80 22
+$btnLogFolder = New-Btn 'Abrir carpeta' 862 6 84 24
 $btnLogFolder.Font = $FontSm
-$form.Controls.AddRange(@($btnLogClear, $btnLogFolder))
+$logCard.Controls.AddRange(@($btnLogClear, $btnLogFolder))
 $btnLogClear.Add_Click({ $script:LogBox.Clear() })
 $btnLogFolder.Add_Click({ Start-Process explorer.exe $AppDir })
-$script:LogBox = New-Object System.Windows.Forms.TextBox
-$LogBox.Multiline = $true; $LogBox.ReadOnly = $true; $LogBox.ScrollBars = 'Vertical'
-$LogBox.Location = New-Object System.Drawing.Point(12, 564)
-$LogBox.Size = New-Object System.Drawing.Size(952, 124)
-$LogBox.BackColor = [System.Drawing.Color]::FromArgb(16, 17, 22)
-$LogBox.ForeColor = $Muted; $LogBox.BorderStyle = 'FixedSingle'
+$script:LogBox = New-Object System.Windows.Forms.RichTextBox
+$LogBox.ReadOnly = $true; $LogBox.ScrollBars = 'Vertical'; $LogBox.DetectUrls = $false
+$LogBox.Location = New-Object System.Drawing.Point(14, 34)
+$LogBox.Size = New-Object System.Drawing.Size(930, 108)
+$LogBox.BackColor = $LogBg
+$LogBox.ForeColor = $Text; $LogBox.BorderStyle = 'None'
 $LogBox.Font = New-Object System.Drawing.Font('Consolas', 9)
-$form.Controls.Add($LogBox)
+$logCard.Controls.Add($LogBox)
 
 # ==========================================================
 #  PESTAÑA 1: DIAGNÓSTICO
@@ -2238,10 +2628,10 @@ $btnTest.Add_Click({
     }
     if ($maxLoss -gt 0) { $msgs += "• Hay pérdida de paquetes (hasta $maxLoss%). Reinicia el router y revisa el cable; si sigue, llama a tu proveedor." }
     if ($bestNet -and $bestNet.Jitter -gt 8) { $msgs += '• Jitter alto: algo está usando tu internet (descargas, streaming u otra persona en tu red).' }
-    if ($bestNet -and $bestNet.Avg -gt 60) { $msgs += '• Latencia a internet alta: puede ser tu proveedor o la distancia. Elige el servidor más cercano en la pestaña 3.' }
+    if ($bestNet -and $bestNet.Avg -gt 60) { $msgs += '• Latencia a internet alta: puede ser tu proveedor o la distancia. Elige el servidor más cercano en la sección Servidor.' }
     if ($msgs.Count -eq 0) {
         $lblVerdict.ForeColor = $Good
-        $lblVerdict.Text = '✔ Tu conexión se ve bien: baja latencia, sin pérdidas y jitter estable. Aplica las optimizaciones de la pestaña 2 para exprimirla.'
+        $lblVerdict.Text = '✔ Tu conexión se ve bien: baja latencia, sin pérdidas y jitter estable. Aplica las optimizaciones de la sección Optimizar para exprimirla.'
     } else {
         $lblVerdict.ForeColor = $Warn
         $lblVerdict.Text = ($msgs -join "`n")
@@ -2287,7 +2677,7 @@ $btnDns.Add_Click({
     $script:BestDns = $best.Name
     Log "  El más rápido: $($best.Name). Se usará al aplicar 'Usar el DNS más rápido'."
     Set-Busy $false
-    Show-Msg "DNS más rápido para ti: $($best.Name) ($($best.Ms) ms).`n`nSe usará cuando apliques la optimización 'Usar el DNS más rápido' en la pestaña 2."
+    Show-Msg "DNS más rápido para ti: $($best.Name) ($($best.Ms) ms).`n`nSe usará cuando apliques la optimización 'Usar el DNS más rápido' en la sección Optimizar."
 })
 
 # ==========================================================
@@ -2305,7 +2695,7 @@ $tpOpt.Controls.Add($flow)
 
 $script:OptChecks = @()
 foreach ($o in $script:Opts) {
-    $cb = New-Object System.Windows.Forms.CheckBox
+    $cb = New-Object R6PBUI.Chk
     $cb.Text = $o.Title; $cb.Font = $FontBold; $cb.ForeColor = $Text
     $cb.AutoSize = $false; $cb.Size = New-Object System.Drawing.Size(570, 22)
     $cb.Checked = $o.Rec; $cb.Tag = $o
@@ -2325,7 +2715,7 @@ $btnKill  = New-Btn 'Cerrar apps que usan internet' 640 190 280 36
 $btnGame  = New-Btn 'Subir prioridad de R6 (abierto)' 640 232 280 36
 $btnReset = New-Btn 'Flush DNS + Winsock reset (reinicia)' 640 274 280 36
 $tpOpt.Controls.AddRange(@($btnKill, $btnGame, $btnReset))
-$tpOpt.Controls.Add((New-Lbl 'Tip: ejecuta primero el diagnóstico y la medición de DNS en la pestaña 1. Reinicia la PC después de aplicar.' 640 320 280 60 $FontSm $Muted))
+$tpOpt.Controls.Add((New-Lbl 'Tip: ejecuta primero el diagnóstico y la medición de DNS en la sección Diagnóstico. Reinicia la PC después de aplicar.' 640 320 280 60 $FontSm $Muted))
 
 $btnRec.Add_Click({ foreach ($cb in $script:OptChecks) { $cb.Checked = [bool]$cb.Tag.Rec } })
 
@@ -2517,28 +2907,43 @@ $btnPingSrv.Add_Click({
 # ==========================================================
 $tpTips = New-Page '4. Consejos'
 $tabs.TabPages.Add($tpTips)
-$tips = @"
-LO QUE MÁS BAJA EL PING (en orden de impacto)
-
-1.  Cable Ethernet en lugar de Wi-Fi. Elimina picos y pérdidas. Si no puedes, usa la banda de 5 GHz y acércate al router.
-2.  Servidor correcto (pestaña 3). Jugar en un data center lejano suma 50-150 ms sin importar tu internet.
-3.  Nadie más descargando. Streaming 4K, descargas de juegos, actualizaciones o subidas a la nube en tu casa disparan el ping.
-4.  QoS / SQM en tu router. Si tu router lo tiene, actívalo y prioriza tu PC. Reduce el "bufferbloat" (el ping que sube cuando la red se llena).
-     Mide tu bufferbloat gratis en: waveform.com/tools/bufferbloat
-5.  Reinicia el router y el módem una vez por semana.
-6.  Desactiva VPNs y proxys mientras juegas (salvo que un VPN de juego te dé mejor ruta, lo cual es raro).
-7.  Si el ping a internet ya es alto en el diagnóstico (con cable y sin descargas), el problema es tu proveedor o la distancia:
-     ningún programa lo puede arreglar, pero puedes pedirle a tu proveedor que revise la línea o cambiar de plan.
-
-Nota honesta: ningún programa puede acortar la distancia física hasta el servidor. Esta app elimina
-los retrasos que agrega tu PC y tu red local, que es donde normalmente están los picos y el lag.
-"@
-$tipsBox = New-Object System.Windows.Forms.TextBox
-$tipsBox.Multiline = $true; $tipsBox.ReadOnly = $true; $tipsBox.BorderStyle = 'None'
-$tipsBox.Location = New-Object System.Drawing.Point(16, 14); $tipsBox.Size = New-Object System.Drawing.Size(905, 385)
-$tipsBox.BackColor = $Panel; $tipsBox.ForeColor = $Text; $tipsBox.Font = $Font
-$tipsBox.Text = $tips -replace "(?<!\r)\n", "`r`n"
-$tpTips.Controls.Add($tipsBox)
+$tpTips.Controls.Add((New-Lbl 'LO QUE MÁS BAJA EL PING' 14 9 210 20 $FontBold $Accent))
+$tpTips.Controls.Add((New-Lbl 'en orden de impacto' 222 11 200 18 $FontSm $Muted))
+$tipItems = @(
+    @('Cable Ethernet, no Wi-Fi', 'Elimina picos y pérdidas. Si no puedes, usa la banda de 5 GHz y acércate al router.'),
+    @('El servidor correcto', 'Un data center lejano suma 50-150 ms sin importar tu internet. Elígelo en la sección Servidor.'),
+    @('Que nadie más descargue', 'Streaming 4K, descargas de juegos, actualizaciones o subidas a la nube en tu casa disparan el ping.'),
+    @('QoS / SQM en tu router', 'Si tu router lo tiene, actívalo y prioriza tu PC: evita el ping que sube cuando la red se llena (bufferbloat).'),
+    @('Reinicia router y módem', 'Una vez por semana: desconéctalos 30 segundos y vuelve a conectarlos.'),
+    @('Sin VPN ni proxy', 'Desactívalos mientras juegas. Un VPN "para juegos" casi nunca te da una mejor ruta.'),
+    @('Si con cable el ping sigue alto', 'Es tu proveedor o la distancia: ningún programa lo arregla. Pide que revisen tu línea o cambia de plan.'),
+    @('Nota honesta', 'Ningún programa acorta la distancia al servidor. Esta app quita los retrasos de tu PC y de tu red local, que es donde suelen estar los picos y el lag.')
+)
+for ($i = 0; $i -lt $tipItems.Count; $i++) {
+    $col = $i % 2; $row = [math]::Floor($i / 2)
+    $tc = New-Object R6PBUI.Card
+    $tc.Location = New-Object System.Drawing.Point((6 + $col * 466), (36 + $row * 95)); $tc.Size = New-Object System.Drawing.Size(460, 88)
+    $tc.BackColor = $CardBg
+    $num = New-Object R6PBUI.Card
+    $num.Radius = 15; $num.Location = New-Object System.Drawing.Point(14, 14); $num.Size = New-Object System.Drawing.Size(30, 30)
+    $numTxt = [string]($i + 1); $num.BackColor = $Accent; $numFg = [System.Drawing.Color]::Black
+    if ($i -eq $tipItems.Count - 1) { $numTxt = 'i'; $num.BackColor = [System.Drawing.Color]::FromArgb(90, 150, 240); $numFg = [System.Drawing.Color]::White }
+    $nl = New-Lbl $numTxt 0 0 30 30 $FontBold $numFg
+    $nl.TextAlign = 'MiddleCenter'
+    $num.Controls.Add($nl)
+    $tc.Controls.Add($num)
+    $tc.Controls.Add((New-Lbl $tipItems[$i][0] 56 12 390 22 (New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)) $Text))
+    $tc.Controls.Add((New-Lbl $tipItems[$i][1] 57 36 392 48 $FontSm $Muted))
+    if ($i -eq 3) {
+        $lnkBloat = New-Object System.Windows.Forms.LinkLabel
+        $lnkBloat.Text = 'Medir mi bufferbloat'; $lnkBloat.Font = $FontSm
+        $lnkBloat.LinkColor = $Accent; $lnkBloat.ActiveLinkColor = $Text; $lnkBloat.BackColor = [System.Drawing.Color]::Transparent
+        $lnkBloat.Location = New-Object System.Drawing.Point(330, 14); $lnkBloat.Size = New-Object System.Drawing.Size(120, 18); $lnkBloat.TextAlign = 'TopRight'
+        $lnkBloat.Add_LinkClicked({ Start-Process 'https://www.waveform.com/tools/bufferbloat' })
+        $tc.Controls.Add($lnkBloat)
+    }
+    $tpTips.Controls.Add($tc)
+}
 
 # ==========================================================
 #  PESTAÑA 5: CONFIGURACIÓN DE PROS
@@ -2554,27 +2959,27 @@ $lbPros.BackColor = $Panel2; $lbPros.ForeColor = $Text; $lbPros.BorderStyle = 'N
 $lbPros.Font = New-Object System.Drawing.Font('Segoe UI', 11, [System.Drawing.FontStyle]::Bold)
 foreach ($p in $Pros) { [void]$lbPros.Items.Add($p.Name) }
 $tpPro.Controls.Add($lbPros)
-$tpPro.Controls.Add((New-Lbl 'Se aplica al perfil de R6 elegido en la pestaña 3. Los pros cambian su config seguido: revisa la fecha.' 14 240 170 120 $FontSm $Muted))
+$tpPro.Controls.Add((New-Lbl 'Se aplica al perfil de R6 elegido en la sección Servidor. Los pros cambian su config seguido: revisa la fecha.' 14 240 170 120 $FontSm $Muted))
 
-$txtPro = New-Object System.Windows.Forms.TextBox
-$txtPro.Multiline = $true; $txtPro.ReadOnly = $true; $txtPro.ScrollBars = 'Vertical'
+$txtPro = New-Object System.Windows.Forms.RichTextBox
+$txtPro.ReadOnly = $true; $txtPro.ScrollBars = 'Vertical'; $txtPro.DetectUrls = $false
 $txtPro.Location = New-Object System.Drawing.Point(196, 10)
-$txtPro.Size = New-Object System.Drawing.Size(445, 388)
-$txtPro.BackColor = $Bg; $txtPro.ForeColor = $Text; $txtPro.BorderStyle = 'None'
+$txtPro.Size = New-Object System.Drawing.Size(440, 388)
+$txtPro.BackColor = $CardBg; $txtPro.ForeColor = $Text; $txtPro.BorderStyle = 'None'
 $txtPro.Font = New-Object System.Drawing.Font('Consolas', 9)
 $tpPro.Controls.Add($txtPro)
 
-$tpPro.Controls.Add((New-Lbl 'DPI de TU mouse:' 655 12 120 22 $FontBold $Muted))
+$tpPro.Controls.Add((New-Lbl 'DPI de TU mouse:' 662 12 120 22 $FontBold $Muted))
 $txtDpi = New-Object System.Windows.Forms.TextBox
-$txtDpi.Text = '800'; $txtDpi.Location = New-Object System.Drawing.Point(780, 9)
+$txtDpi.Text = '800'; $txtDpi.Location = New-Object System.Drawing.Point(787, 9)
 $txtDpi.Size = New-Object System.Drawing.Size(70, 24)
 $txtDpi.BackColor = $Panel2; $txtDpi.ForeColor = $Text; $txtDpi.BorderStyle = 'FixedSingle'
 $tpPro.Controls.Add($txtDpi)
 
 function New-Chk($caption, $y, $checked) {
-    $c = New-Object System.Windows.Forms.CheckBox
+    $c = New-Object R6PBUI.Chk
     $c.Text = $caption; $c.Checked = $checked; $c.ForeColor = $Text; $c.Font = $Font
-    $c.Location = New-Object System.Drawing.Point(655, $y); $c.Size = New-Object System.Drawing.Size(275, 22)
+    $c.Location = New-Object System.Drawing.Point(662, $y); $c.Size = New-Object System.Drawing.Size(262, 22)
     return $c
 }
 $chkAdapt = New-Chk 'Adaptar sensibilidad a mi DPI' 40 $true
@@ -2586,17 +2991,17 @@ $chkWin   = New-Chk 'Mouse de Windows 6/11 sin aceleración' 172 $true
 $chkRes   = New-Chk 'Resolución nativa (el juego estira)' 196 $true
 $tpPro.Controls.AddRange(@($chkAdapt, $chkSens, $chkFov, $chkGfx, $chkDisp, $chkWin, $chkRes))
 
-$btnApplyPro   = New-Btn 'APLICAR CONFIG' 655 226 275 44 -Primary
-$btnRestorePro = New-Btn 'Volver a MI config del juego' 655 276 275 34
+$btnApplyPro   = New-Btn 'APLICAR CONFIG' 662 226 262 44 -Primary
+$btnRestorePro = New-Btn 'Volver a MI config del juego' 662 276 262 34
 $tpPro.Controls.AddRange(@($btnApplyPro, $btnRestorePro))
-$tpPro.Controls.Add((New-Lbl 'Antes del primer cambio se guarda tu config como GameSettings.ini.mi-config. Cierra el juego antes de aplicar y revisa los gráficos en el menú al entrar.' 655 316 275 82 $FontSm $Muted))
+$tpPro.Controls.Add((New-Lbl 'Antes del primer cambio se guarda tu config como GameSettings.ini.mi-config. Cierra el juego antes de aplicar y revisa los gráficos en el menú al entrar.' 662 316 262 82 $FontSm $Muted))
 
 function Get-MyDpi { $d = 0; [void][int]::TryParse($txtDpi.Text.Trim(), [ref]$d); return $d }
 function Update-ProView {
     $i = $lbPros.SelectedIndex
     if ($i -lt 0) { return }
     $pro = $Pros[$i]
-    $txtPro.Text = Get-ProText $pro (Get-MyDpi) $chkAdapt.Checked
+    Set-RichText $txtPro (Get-ProText $pro (Get-MyDpi) $chkAdapt.Checked) -FirstIsTitle
     $btnApplyPro.Text = "APLICAR CONFIG DE $($pro.Name.ToUpper())"
     if (Get-Command Update-MouseView -ErrorAction SilentlyContinue) { Update-MouseView }
 }
@@ -2609,7 +3014,7 @@ $btnApplyPro.Add_Click({
     if ($i -lt 0) { Show-Msg 'Elige un jugador.'; return }
     $pro = $Pros[$i]
     $p = $cbProfile.SelectedIndex
-    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini. Ve a la pestaña 3 y presiona "Buscar".'; return }
+    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini. Ve a la sección Servidor y presiona "Buscar".'; return }
     if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) {
         Show-Msg 'Cierra Rainbow Six Siege por completo primero; si no, el juego sobrescribe los cambios al salir.' 'Warning'; return
     }
@@ -2634,12 +3039,12 @@ $btnApplyPro.Add_Click({
         if ($r.Skipped.Count -gt 0) { $msg += "`n$($r.Skipped.Count) ajustes no existen en tu versión del juego (están en el registro de abajo)." }
         $msg += "`n`nFalta hacer a mano:`n• DPI y Hz en el software de tu mouse"
         if ($chkAdapt.Checked) { $msg += " (deja tus $myDpi DPI, pon $($pro.Hz) Hz)" } else { $msg += " ($($pro.DPI) DPI, $($pro.Hz) Hz)" }
-        $msg += " - la pestaña 6 lo abre"
+        $msg += " - la sección Mouse/Res. lo abre"
         $pend = @()
         if (-not $script:Learned["aspect|$($pro.Aspect)"]) { $pend += "relación de aspecto $($pro.Aspect)" }
         if ($pro.Brightness -and -not $script:Learned['brightness']) { $pend += "brillo $($pro.Brightness)" }
         if ($pro.RenderScaling -and -not $script:Learned['render']) { $pend += "render scaling $($pro.RenderScaling)" }
-        if ($pend.Count -gt 0) { $msg += "`n• En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la pestaña 6)" }
+        if ($pend.Count -gt 0) { $msg += "`n• En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la sección Mouse/Res.)" }
         $msg += "`n`nAl entrar al juego revisa el menú de gráficos por si alguno quedó en un nivel distinto."
         Set-Busy $false
         Show-Msg $msg
@@ -2652,7 +3057,7 @@ $btnApplyPro.Add_Click({
 
 $btnRestorePro.Add_Click({
     $p = $cbProfile.SelectedIndex
-    if ($p -lt 0) { Show-Msg 'No hay perfil de R6 seleccionado (pestaña 3).'; return }
+    if ($p -lt 0) { Show-Msg 'No hay perfil de R6 seleccionado (sección Servidor).'; return }
     $ini = $script:IniList[$p]; $mine = "$ini.mi-config"
     if (-not (Test-Path $mine)) { Show-Msg 'Todavía no has aplicado ninguna config de pro en este perfil.'; return }
     if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego primero.' 'Warning'; return }
@@ -2660,7 +3065,7 @@ $btnRestorePro.Add_Click({
     Copy-Item $mine $ini -Force
     Log '  GameSettings.ini restaurado a tu configuración original.'
     Load-Regions
-    Show-Msg "Tu configuración del juego fue restaurada.`n(El mouse de Windows se revierte con 'Restaurar todo como estaba' en la pestaña 2.)"
+    Show-Msg "Tu configuración del juego fue restaurada.`n(El mouse de Windows se revierte con 'Restaurar todo como estaba' en la sección Optimizar.)"
 })
 
 # ==========================================================
@@ -2727,7 +3132,7 @@ function Update-MouseView {
     $pro = Get-SelectedPro
     if ($script:Mice.Count -gt 0) { $lblMice.Text = 'Detectado: ' + (($script:Mice | ForEach-Object { $_.Name }) -join ', ') }
     else { $lblMice.Text = 'No pude identificar la marca de tu mouse.' }
-    $lblMouseTarget.Text = "Para copiar a $($pro.Name): $($pro.DPI) DPI y $($pro.Hz) Hz. Si dejas tu DPI, usa 'Adaptar' en la pestaña 5 y solo cambia los Hz (1000 Hz o más)."
+    $lblMouseTarget.Text = "Para copiar a $($pro.Name): $($pro.DPI) DPI y $($pro.Hz) Hz. Si dejas tu DPI, usa 'Adaptar' en la sección Pros y solo cambia los Hz (1000 Hz o más)."
     $asp = $script:Learned["aspect|$($pro.Aspect)"]
     if ($pro.Aspect -eq '16:9') { $lblResHelp.Text = "$($pro.Name) juega en 16:9 (sin estirar)." ; $lblResHelp.ForeColor = $Text }
     elseif ($asp) { $lblResHelp.ForeColor = $Good; $lblResHelp.Text = "✔ La app ya sabe poner $($pro.Aspect): se aplica sola al copiar a $($pro.Name) o con el botón de arriba." }
@@ -2770,7 +3175,7 @@ $btnMouseSoft.Add_Click({
 
 $btnUseRes.Add_Click({
     $p = $cbProfile.SelectedIndex
-    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini (pestaña 3 > Buscar).'; return }
+    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini (sección Servidor > Buscar).'; return }
     if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego primero.' 'Warning'; return }
     $m = Get-BestNative
     if (-not $m) { Show-Msg 'No pude leer la resolución de tu monitor.' 'Error'; return }
@@ -2795,7 +3200,7 @@ $btnUseRes.Add_Click({
 
 $btnLearnStart.Add_Click({
     $p = $cbProfile.SelectedIndex
-    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini (pestaña 3 > Buscar).'; return }
+    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini (sección Servidor > Buscar).'; return }
     if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego primero; vuelve a pulsar "1. Empezar" con el juego cerrado.' 'Warning'; return }
     $item = $LearnItems[$cbLearn.SelectedIndex]
     $script:LearnBefore = Get-IniMap $script:IniList[$p]
@@ -2846,7 +3251,7 @@ $tpAud.Controls.Add((New-Lbl 'MODO JUEGO AUTOMÁTICO (al abrir R6 se activa, al 
 $tpAud.Controls.Add((New-Lbl 'Volumen de Windows en partida:' 14 122 210 20 $Font $Text))
 $lblVol = New-Lbl '70%' 226 122 45 20 $FontBold $Accent
 $tpAud.Controls.Add($lblVol)
-$tbVol = New-Object System.Windows.Forms.TrackBar
+$tbVol = New-Object R6PBUI.Slider
 $tbVol.Minimum = 5; $tbVol.Maximum = 100; $tbVol.TickFrequency = 10; $tbVol.Value = 70
 $tbVol.Location = New-Object System.Drawing.Point(10, 142); $tbVol.Size = New-Object System.Drawing.Size(300, 40)
 $tbVol.BackColor = $Panel
@@ -2866,7 +3271,7 @@ $lblOthersPct = New-Lbl '%' 382 184 20 20 $Font $Text
 $tpAud.Controls.Add($lblOthersPct)
 
 function New-AudChk($caption, $y, $checked) {
-    $c = New-Object System.Windows.Forms.CheckBox
+    $c = New-Object R6PBUI.Chk
     $c.Text = $caption; $c.Checked = $checked; $c.ForeColor = $Text; $c.Font = $Font
     $c.Location = New-Object System.Drawing.Point(14, $y); $c.Size = New-Object System.Drawing.Size(300, 22)
     return $c
@@ -2913,11 +3318,11 @@ CÓMO PROBAR EL ECUALIZADOR
    Abre un video de R6 con pasos, pulsa "Probar" y compara.
    Pulsa otra vez para quitarlo. Si suena raro, usa "Suave".
 "@
-$tipsAud = New-Object System.Windows.Forms.TextBox
-$tipsAud.Multiline = $true; $tipsAud.ReadOnly = $true; $tipsAud.BorderStyle = 'None'
+$tipsAud = New-Object System.Windows.Forms.RichTextBox
+$tipsAud.ReadOnly = $true; $tipsAud.BorderStyle = 'None'; $tipsAud.DetectUrls = $false; $tipsAud.ScrollBars = 'None'
 $tipsAud.Location = New-Object System.Drawing.Point(480, 30); $tipsAud.Size = New-Object System.Drawing.Size(445, 270)
 $tipsAud.BackColor = $Panel; $tipsAud.ForeColor = $Text; $tipsAud.Font = New-Object System.Drawing.Font('Consolas', 9)
-$tipsAud.Text = $gameTips -replace "(?<!\r)\n", "`r`n"
+Set-RichText $tipsAud $gameTips
 $tpAud.Controls.Add($tipsAud)
 $lblEq = New-Lbl '' 480 304 445 44 $FontSm $Muted
 $tpAud.Controls.Add($lblEq)
@@ -3029,9 +3434,9 @@ $tipMon = New-Object System.Windows.Forms.ToolTip
 $tipMon.AutoPopDelay = 15000; $tipMon.InitialDelay = 300
 
 function New-Card([int]$x, [int]$y, [int]$w, [int]$h, [string]$title) {
-    $p = New-Object System.Windows.Forms.Panel
+    $p = New-Object R6PBUI.Card
     $p.Location = New-Object System.Drawing.Point($x, $y); $p.Size = New-Object System.Drawing.Size($w, $h)
-    $p.BackColor = [System.Drawing.Color]::FromArgb(40, 44, 54)
+    $p.BackColor = $CardBg
     if ($title) { $p.Controls.Add((New-Lbl $title 10 6 ($w - 20) 20 $FontBold $Accent)) }
     $tpMon.Controls.Add($p)
     return $p
@@ -3082,10 +3487,10 @@ $btnProfFromCur = New-SmallBtn $cardProf 'Crear con lo que tengo ahora' 668 6 24
 $cardImg = New-Card 8 120 458 214 'IMAGEN'
 $script:MonRows = @{}
 function New-MonRow($parent, [string]$key, [string]$caption, [int]$y, [int]$min, [int]$max, [string]$hint) {
-    $c = New-Object System.Windows.Forms.CheckBox
+    $c = New-Object R6PBUI.Chk
     $c.Text = $caption; $c.ForeColor = $Text; $c.Font = $Font
     $c.Location = New-Object System.Drawing.Point(10, $y); $c.Size = New-Object System.Drawing.Size(132, 24)
-    $t = New-Object System.Windows.Forms.TrackBar
+    $t = New-Object R6PBUI.Slider
     $t.Minimum = $min; $t.Maximum = $max; $t.TickStyle = 'None'; $t.AutoSize = $false
     $t.Location = New-Object System.Drawing.Point(142, ($y + 1)); $t.Size = New-Object System.Drawing.Size(240, 26)
     $t.BackColor = $parent.BackColor
@@ -3099,14 +3504,14 @@ New-MonRow $cardImg 'Brightness' 'Brillo' 32 0 100 'Alto ayuda a ver en cuartos 
 New-MonRow $cardImg 'Contrast' 'Contraste' 66 0 100 'Normalmente 50-80. Al máximo se pierden detalles oscuros.'
 New-MonRow $cardImg 'Sharpness' 'Nitidez' 100 0 100 'Un poco ayuda a ver bordes; demasiada crea halos.'
 New-MonRow $cardImg 'Gamma' 'Aclarar sombras' 134 80 160 'Como el Black eQualizer: aclara lo oscuro sin quemar lo claro. 1.00 = normal.'
-$chkHz = New-Object System.Windows.Forms.CheckBox
+$chkHz = New-Object R6PBUI.Chk
 $chkHz.Text = 'Frecuencia máxima del monitor mientras juegas'; $chkHz.ForeColor = $Text; $chkHz.Font = $Font
 $chkHz.Location = New-Object System.Drawing.Point(10, 172); $chkHz.Size = New-Object System.Drawing.Size(438, 24)
 $cardImg.Controls.Add($chkHz)
 
 # ---- Tarjeta Color ----
 $cardCol = New-Card 474 120 458 214 'COLOR Y MODO DE IMAGEN'
-$chkRGB = New-Object System.Windows.Forms.CheckBox
+$chkRGB = New-Object R6PBUI.Chk
 $chkRGB.Text = 'Ajustar colores'; $chkRGB.ForeColor = $Text; $chkRGB.Font = $Font
 $chkRGB.Location = New-Object System.Drawing.Point(10, 30); $chkRGB.Size = New-Object System.Drawing.Size(200, 22)
 $cardCol.Controls.Add($chkRGB)
@@ -3114,7 +3519,7 @@ $tipMon.SetToolTip($chkRGB, 'Bajar un poco el azul descansa la vista; subir el r
 $rgbY = 54
 foreach ($row in @(@('Red', 'Rojo', [System.Drawing.Color]::FromArgb(235, 90, 90)), @('Green', 'Verde', [System.Drawing.Color]::FromArgb(90, 200, 120)), @('Blue', 'Azul', [System.Drawing.Color]::FromArgb(90, 150, 240)))) {
     $l = New-Lbl $row[1] 30 $rgbY 90 24 $FontBold $row[2]
-    $t = New-Object System.Windows.Forms.TrackBar
+    $t = New-Object R6PBUI.Slider
     $t.Minimum = 0; $t.Maximum = 100; $t.TickStyle = 'None'; $t.AutoSize = $false
     $t.Location = New-Object System.Drawing.Point(142, ($rgbY + 1)); $t.Size = New-Object System.Drawing.Size(240, 26); $t.BackColor = $cardCol.BackColor
     $v = New-Lbl '' 386 $rgbY 62 24 $FontBold $Accent
@@ -3123,11 +3528,11 @@ foreach ($row in @(@('Red', 'Rojo', [System.Drawing.Color]::FromArgb(235, 90, 90
     $script:MonRows[$row[0]] = @{ Chk = $chkRGB; Bar = $t; Val = $v }
     $rgbY += 30
 }
-$chkMode = New-Object System.Windows.Forms.CheckBox
+$chkMode = New-Object R6PBUI.Chk
 $chkMode.Text = 'Modo de imagen'; $chkMode.ForeColor = $Text; $chkMode.Font = $Font
 $chkMode.Location = New-Object System.Drawing.Point(10, 148); $chkMode.Size = New-Object System.Drawing.Size(132, 24)
 $cbMode = New-Combo $cardCol 142 148 306
-$chkPreset = New-Object System.Windows.Forms.CheckBox
+$chkPreset = New-Object R6PBUI.Chk
 $chkPreset.Text = 'Temperatura'; $chkPreset.ForeColor = $Text; $chkPreset.Font = $Font
 $chkPreset.Location = New-Object System.Drawing.Point(10, 178); $chkPreset.Size = New-Object System.Drawing.Size(132, 24)
 $cbPreset = New-Combo $cardCol 142 178 306
@@ -3136,7 +3541,7 @@ $tipMon.SetToolTip($chkMode, 'Los nombres son los del estándar; tu monitor pued
 
 # ---- Tarjeta Acciones ----
 $cardAct = New-Card 8 340 924 64 ''
-$chkLive = New-Object System.Windows.Forms.CheckBox
+$chkLive = New-Object R6PBUI.Chk
 $chkLive.Text = 'Ver en vivo'; $chkLive.ForeColor = $Text; $chkLive.Font = $FontBold
 $chkLive.Appearance = 'Button'; $chkLive.FlatStyle = 'Flat'; $chkLive.TextAlign = 'MiddleCenter'
 $chkLive.BackColor = $Panel2; $chkLive.FlatAppearance.BorderSize = 0; $chkLive.FlatAppearance.CheckedBackColor = $Good
@@ -3311,7 +3716,7 @@ function Update-MonSupportView {
 }
 function Update-MonAutoText {
     if ($script:MonLive) { return }
-    if ((Get-AudioTaskState) -eq 'off') { Set-MonStatus "Para que cambie solo al jugar, activa el 'Modo juego automático' en la pestaña 7." $Warn }
+    if ((Get-AudioTaskState) -eq 'off') { Set-MonStatus "Para que cambie solo al jugar, activa el 'Modo juego automático' en la sección Audio/Auto." $Warn }
     elseif ($cbGameProf.SelectedIndex -le 0) { Set-MonStatus 'El modo juego no tocará el monitor.' }
     else { Set-MonStatus "Automático: al abrir R6 pone '$($cbGameProf.Text)'; al cerrarlo: $($cbAfterProf.Text.ToLower())." $Good }
 }
@@ -3596,7 +4001,7 @@ $form.Add_FormClosing({ if ($script:MonLive) { Stop-MonLive $true } })
 $btnPlay.Add_Click({
     if (Get-Process -Name 'RainbowSix', 'RainbowSix_Vulkan' -ErrorAction SilentlyContinue) { Show-Msg 'Rainbow Six Siege ya está abierto.'; return }
     $l = Get-R6Launcher
-    if (-not $l) { Show-Msg "No encontré R6 instalado en Steam ni en Ubisoft Connect.`nÁbrelo como siempre: si activaste el modo juego automático (pestaña 7), igual se aplica."; return }
+    if (-not $l) { Show-Msg "No encontré R6 instalado en Steam ni en Ubisoft Connect.`nÁbrelo como siempre: si activaste el modo juego automático (sección Audio/Auto), igual se aplica."; return }
     Log '=== Preparando partida ==='
     Opt-Flush
     $procs = @(Get-Process -Name $BgApps -ErrorAction SilentlyContinue)
@@ -3624,7 +4029,7 @@ function Restore-AppSettings {
     if (-not $TestMode -and $null -ne $st.Tab -and $st.Tab -ge 0 -and $st.Tab -lt $tabs.TabPages.Count) { $tabs.SelectedIndex = [int]$st.Tab }
 }
 function Start-App {
-    Log "R6 Ping Booster v$AppVersion listo. Empieza por la pestaña 1 (Diagnóstico) o pulsa JUGAR R6."
+    Log "R6 Ping Booster v$AppVersion listo. Empieza por la sección Diagnóstico o pulsa JUGAR R6."
     if ($script:Backup.Count -gt 0) { Log "Hay $($script:Backup.Count) cambios aplicados anteriormente (se pueden restaurar)." }
     Refresh-Profiles
     Restore-AppSettings
@@ -3637,38 +4042,67 @@ function Start-App {
         Log "  Hay una versión nueva ($latest) en $RepoUrl"
     }
 }
-$form.Add_Shown({ Start-App })
+$form.Add_Shown({ [R6PBUI.Gfx]::DarkTitle($form); [R6PBUI.Gfx]::DarkTree($form); Start-App })
 $form.Add_FormClosing({
     $timer.Stop()
     Save-AppSettings ([pscustomobject]@{ Pro = $lbPros.SelectedIndex; Dpi = $txtDpi.Text; Adapt = $chkAdapt.Checked; Profile = $cbProfile.SelectedIndex; Tab = $tabs.SelectedIndex })
 })
 
+# ---------- Tarjetas: agrupan cada sección en bloques con esquinas redondeadas ----------
+function Add-PageCard($page, [int]$x, [int]$y, [int]$w, [int]$h, [int]$dx = 0, [int]$dy = 0) {
+    $card = New-Object R6PBUI.Card
+    $card.Location = New-Object System.Drawing.Point($x, $y); $card.Size = New-Object System.Drawing.Size($w, $h)
+    $card.BackColor = $CardBg
+    $inside = @($page.Controls | Where-Object { $_ -isnot [R6PBUI.Card] -and $_.Left -ge $x -and $_.Top -ge $y -and $_.Left -lt ($x + $w) -and $_.Top -lt ($y + $h) })
+    foreach ($c in $inside) {
+        $page.Controls.Remove($c)
+        $c.Location = New-Object System.Drawing.Point(($c.Left - $x + $dx), ($c.Top - $y + $dy))
+        if ($c.BackColor.ToArgb() -eq $Panel.ToArgb()) { $c.BackColor = $CardBg }
+        $card.Controls.Add($c)
+    }
+    $page.Controls.Add($card); $card.SendToBack()
+    return $card
+}
+[void](Add-PageCard $tpDiag 6 6 576 408)
+[void](Add-PageCard $tpDiag 588 6 344 408)
+[void](Add-PageCard $tpOpt 6 6 618 408 2 2)
+[void](Add-PageCard $tpOpt 630 6 302 408)
+[void](Add-PageCard $tpSrv 6 6 926 106 0 3)
+[void](Add-PageCard $tpSrv 6 116 926 298 0 8)
+[void](Add-PageCard $tpPro 6 6 184 408 0 2)
+[void](Add-PageCard $tpPro 194 6 454 408 6 4)
+[void](Add-PageCard $tpPro 652 6 280 408)
+[void](Add-PageCard $tpMp 6 6 462 408 0 2)
+[void](Add-PageCard $tpMp 474 6 458 408 2 2)
+[void](Add-PageCard $tpAud 6 4 462 410 2 2)
+[void](Add-PageCard $tpAud 472 4 460 410 0 2)
+
 # ---------- Barra de navegación (reemplaza los encabezados de pestañas, que Windows pinta en blanco) ----------
 $navBar = New-Object System.Windows.Forms.Panel
-$navBar.Location = New-Object System.Drawing.Point(10, 74); $navBar.Size = New-Object System.Drawing.Size(954, 36)
+$navBar.Location = New-Object System.Drawing.Point(10, 74); $navBar.Size = New-Object System.Drawing.Size(954, 38)
 $navBar.BackColor = $Bg
 $form.Controls.Add($navBar)
 $script:NavBtns = @()
-$navW = [int][math]::Floor((954 - 7 * 4) / 8)
+$navW = [int][math]::Floor((954 - 7 * 3) / 8)
+$glyphName = @('Segoe Fluent Icons', 'Segoe MDL2 Assets') | Where-Object { [R6PBUI.Gfx]::HasFont($_) } | Select-Object -First 1
+$navGlyphs = @(0xE9D9, 0xE945, 0xE774, 0xE82F, 0xE716, 0xE962, 0xE7F6, 0xE7F4)
+$navFont = New-Object System.Drawing.Font('Segoe UI Semibold', 9.5)
 for ($i = 0; $i -lt $tabs.TabPages.Count; $i++) {
-    $nb = New-Btn $tabs.TabPages[$i].Text ($i * ($navW + 4)) 0 $navW 34
+    $nb = New-Object R6PBUI.NavBtn
+    $nb.Text = ($tabs.TabPages[$i].Text -replace '^\d+\.\s*', '')
+    $nb.Location = New-Object System.Drawing.Point(($i * ($navW + 3)), 0); $nb.Size = New-Object System.Drawing.Size($navW, 38)
+    $nb.Font = $navFont; $nb.BackColor = $Bg; $nb.Cursor = [System.Windows.Forms.Cursors]::Hand
+    $nb.ActiveBack = $Panel; $nb.TextColor = $Text; $nb.MutedColor = $Muted
+    if ($glyphName -and $i -lt $navGlyphs.Count) { $nb.GlyphFont = New-Object System.Drawing.Font($glyphName, 11); $nb.Glyph = [string][char]$navGlyphs[$i] }
     $nb.Tag = $i
     $nb.Add_Click({ $tabs.SelectedIndex = [int]$this.Tag })
     $navBar.Controls.Add($nb)
     $script:NavBtns += $nb
 }
 $navTip = New-Object System.Windows.Forms.ToolTip
-for ($i = 0; $i -lt $script:NavBtns.Count; $i++) { $navTip.SetToolTip($script:NavBtns[$i], "Ctrl+$($i + 1)") }
+for ($i = 0; $i -lt $script:NavBtns.Count; $i++) { $navTip.SetToolTip($script:NavBtns[$i], "Sección $($i + 1)  ·  Ctrl+$($i + 1)") }
 function Update-Nav {
-    foreach ($nb in $script:NavBtns) {
-        if ([int]$nb.Tag -eq $tabs.SelectedIndex) {
-            $nb.BackColor = $Accent; $nb.ForeColor = [System.Drawing.Color]::Black
-            $nb.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(255, 186, 74)
-        } else {
-            $nb.BackColor = $Panel2; $nb.ForeColor = $Text
-            $nb.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(66, 72, 88)
-        }
-    }
+    foreach ($nb in $script:NavBtns) { $nb.Active = ([int]$nb.Tag -eq $tabs.SelectedIndex); $nb.Invalidate() }
 }
 $tabs.Add_SelectedIndexChanged({ Update-Nav })
 Update-Nav
@@ -3698,14 +4132,52 @@ function Set-DarkListViews($root) {
                 $pen = New-Object System.Drawing.Pen $Bg
                 $e.Graphics.DrawLine($pen, ($e.Bounds.Right - 1), ($e.Bounds.Y + 4), ($e.Bounds.Right - 1), ($e.Bounds.Bottom - 4)); $pen.Dispose()
             })
-            $c.Add_DrawItem({ param($s, $e) $e.DrawDefault = $true })
-            $c.Add_DrawSubItem({ param($s, $e) $e.DrawDefault = $true })
+            $c.Add_DrawItem({ param($s, $e) if ($s.View -ne 'Details') { $e.DrawDefault = $true } })
+            $c.Add_DrawSubItem({
+                param($s, $e)
+                $bgc = $s.BackColor
+                if ($e.Item.Selected) { $bgc = $RowSel } elseif ($e.ItemIndex % 2 -eq 1) { $bgc = $RowAlt }
+                $br = New-Object System.Drawing.SolidBrush $bgc
+                $e.Graphics.FillRectangle($br, $e.Bounds); $br.Dispose()
+                $fc = $e.SubItem.ForeColor
+                if ($e.Item.UseItemStyleForSubItems) { $fc = $e.Item.ForeColor }
+                $r = New-Object System.Drawing.Rectangle(($e.Bounds.X + 6), $e.Bounds.Y, ($e.Bounds.Width - 8), $e.Bounds.Height)
+                $flags = [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis -bor [System.Windows.Forms.TextFormatFlags]::SingleLine
+                [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $e.SubItem.Text, $s.Font, $r, $fc, $flags)
+            })
+            $c.Add_SelectedIndexChanged({ $this.Invalidate() })
             if ($c.Columns.Count -gt 0) { $c.Columns[$c.Columns.Count - 1].Width = -2 }
         }
         if ($c.HasChildren) { Set-DarkListViews $c }
     }
 }
 Set-DarkListViews $form
+
+# Listas con el elemento elegido resaltado en naranja
+function Set-NiceList($lb, [int]$itemH) {
+    $lb.DrawMode = 'OwnerDrawFixed'; $lb.ItemHeight = $itemH
+    $lb.Add_DrawItem({
+        param($s, $e)
+        $br = New-Object System.Drawing.SolidBrush $s.BackColor
+        $e.Graphics.FillRectangle($br, $e.Bounds); $br.Dispose()
+        if ($e.Index -lt 0) { return }
+        $sel = (($e.State -band [System.Windows.Forms.DrawItemState]::Selected) -ne 0)
+        $fc = $s.ForeColor
+        if ($sel) {
+            $e.Graphics.SmoothingMode = 'AntiAlias'
+            $path = [R6PBUI.Gfx]::Round((New-Object System.Drawing.RectangleF(($e.Bounds.X + 2), ($e.Bounds.Y + 2), ($e.Bounds.Width - 4), ($e.Bounds.Height - 4))), 6)
+            $sb = New-Object System.Drawing.SolidBrush $Accent
+            $e.Graphics.FillPath($sb, $path); $sb.Dispose(); $path.Dispose()
+            $fc = [System.Drawing.Color]::Black
+        }
+        $r = New-Object System.Drawing.Rectangle(($e.Bounds.X + 10), $e.Bounds.Y, ($e.Bounds.Width - 14), $e.Bounds.Height)
+        $flags = [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis
+        [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, [string]$s.Items[$e.Index], $s.Font, $r, $fc, $flags)
+    })
+}
+$lbPros.BackColor = $CardBg
+Set-NiceList $lbPros 32
+Set-NiceList $lbLearned 22
 
 # Ícono propio de la app
 try {
@@ -3718,6 +4190,7 @@ try {
     $ig.DrawString('R6', (New-Object System.Drawing.Font('Segoe UI', 20, [System.Drawing.FontStyle]::Bold)), (New-Object System.Drawing.SolidBrush $Bg), (New-Object System.Drawing.RectangleF(0, 1, 64, 64)), $sf)
     $ig.Dispose()
     $form.Icon = [System.Drawing.Icon]::FromHandle($ib.GetHicon())
+    $script:LogoBmp = $ib
 } catch {}
 
 # Listas desplegables oscuras (Windows las pinta blancas aunque se les cambie el color)
@@ -3788,12 +4261,21 @@ if ($TestMode) {
         try {
             New-Item -ItemType Directory -Path $env:R6PB_SHOTS -Force | Out-Null
             $form.StartPosition = 'Manual'; $form.Location = New-Object System.Drawing.Point(0, 0)
+            $form.TopMost = $true
             $form.Show()
+            [R6PBUI.Gfx]::DarkTitle($form); [R6PBUI.Gfx]::DarkTree($form)
             for ($i = 0; $i -lt $tabs.TabPages.Count; $i++) {
                 $tabs.SelectedIndex = $i
                 for ($k = 0; $k -lt 15; $k++) { [System.Windows.Forms.Application]::DoEvents(); Start-Sleep -Milliseconds 40 }
                 $bmp = New-Object System.Drawing.Bitmap($form.Width, $form.Height)
-                $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height)))
+                $okShot = $false
+                try {
+                    $gs = [System.Drawing.Graphics]::FromImage($bmp)
+                    $gs.CopyFromScreen($form.Location, [System.Drawing.Point]::Empty, $form.Size); $gs.Dispose()
+                    $px = $bmp.GetPixel([int]($form.Width / 2), 20)
+                    $okShot = ($px.R + $px.G + $px.B) -gt 0
+                } catch {}
+                if (-not $okShot) { $form.DrawToBitmap($bmp, (New-Object System.Drawing.Rectangle(0, 0, $form.Width, $form.Height))) }
                 $bmp.Save((Join-Path $env:R6PB_SHOTS ('pestana{0}.png' -f ($i + 1))), [System.Drawing.Imaging.ImageFormat]::Png)
                 $bmp.Dispose()
             }
