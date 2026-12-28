@@ -142,7 +142,7 @@ Copia la configuración publicada de **Spoit, Shaiiko, Beaulo, Pengu y Bullet1**
 
 **Adaptar a tu DPI:** si tu mouse tiene otro DPI que el del pro, la app calcula la sensibilidad que se **siente igual** (misma distancia de mouse por giro). Usa la fórmula `sensibilidad × multiplicador × DPI` y elige un multiplicador fino para que el slider tenga precisión. Ejemplo: Spoit juega 60 con 0.001 a 1600 DPI; con un mouse a 800 DPI la app pone 60 con 0.002.
 
-**Resolución estirada:** si marcas la casilla, la app busca en tu monitor una resolución con la relación de aspecto del pro (por ejemplo 1440x1080 para 4:3) y la pone en el juego en pantalla completa. Ver la pestaña 6.
+**Resolución:** R6 estira la imagen él solo. Usas tu resolución nativa (por ejemplo 1920x1080) y eliges la relación de aspecto del pro (3:2, 4:3…) en el juego; no hace falta crear resoluciones en NVIDIA/AMD. La casilla "Resolución nativa" pone tu resolución nativa a su frecuencia máxima en pantalla completa, y la relación de aspecto si ya se la enseñaste a la app.
 
 **Lo que queda a mano** (la app te lo indica): el DPI y los Hz en el software de tu mouse, y la relación de aspecto, el brillo y el render scaling si todavía no se los enseñaste a la app (pestaña 6). Ningún jugador publica sus teclas, así que no se copian controles.
 
@@ -152,7 +152,7 @@ Antes del primer cambio se guarda tu archivo como `GameSettings.ini.mi-config`, 
 
 **Tu mouse.** La app identifica la marca de tu mouse por su ID de fabricante (Logitech, Razer, SteelSeries, Corsair, ASUS, HyperX, ZOWIE) o por su nombre (Lamzu, Pulsar, Finalmouse, Glorious…). Te muestra el DPI y los Hz del pro elegido, y el botón **"Abrir el software de mi mouse"** abre G HUB, Synapse, GG o iCUE si los tienes instalados (si no, busca la descarga). El DPI y los Hz se guardan dentro del mouse con un protocolo distinto en cada marca, así que la app no los cambia directamente.
 
-**Resolución estirada.** La app le pregunta a Windows (`EnumDisplaySettings`) qué resoluciones acepta tu monitor y lista las que son 4:3, 5:4, 3:2 y 16:10, con su frecuencia más alta. **"Usar en el juego"** escribe `ResolutionWidth`, `ResolutionHeight`, `RefreshRate` y pantalla completa en `GameSettings.ini`. Si tu monitor no tiene la que necesitas, te dice exactamente cuál crear en el panel de NVIDIA o AMD. Una sola vez tienes que poner el escalado en "Pantalla completa" en ese panel para que se vea estirado y no con barras negras.
+**Resolución y relación de aspecto.** La app lee la resolución nativa de tu monitor y su frecuencia máxima (`EnumDisplaySettings`), y el botón la pone en el juego en pantalla completa. Para jugar "estirado" como los pros, en R6 basta con elegir la relación de aspecto en el juego (Opciones > Pantalla): Spoit, por ejemplo, juega 1920x1080 con 3:2. La app te dice si ya aprendió a poner esa relación de aspecto sola.
 
 **Aprender de mi juego.** Ubisoft no documenta cómo guarda la relación de aspecto, el brillo y el render scaling. Para no adivinar:
 
@@ -161,6 +161,18 @@ Antes del primer cambio se guarda tu archivo como `GameSettings.ini.mi-config`, 
 3. La app compara el archivo antes y después, encuentra qué clave cambió y lo guarda en `%LOCALAPPDATA%\R6PingBooster\aprendido.json`. Para opciones numéricas guarda también la escala (por ejemplo, brillo 60 en el juego = `0.600000` en el archivo).
 
 Desde ese momento, al copiar la config de un pro, la relación de aspecto, el brillo y el render scaling se ponen solos.
+
+### 7. Audio
+
+**Perfil automático.** Al pulsar **"ACTIVAR AUTOMÁTICO"** la app crea una tarea programada de Windows (`R6PingBooster Audio`) que arranca al iniciar sesión y vigila si R6 está abierto (`RainbowSix.exe`, `RainbowSix_Vulkan.exe`, `RainbowSix_BE.exe`):
+
+- **Al abrir R6:** guarda tu volumen de Windows, pone tu volumen de partida y, si tienes [Equalizer APO](https://sourceforge.net/projects/equalizerapo/), activa un ecualizador de "pasos" (`r6-pasos.txt`: baja el retumbe de explosiones y realza los medios-altos donde se oyen pasos y recargas).
+- **Al cerrar R6:** regresa tu volumen y tu ecualizador normal. Si la PC se apagó a mitad de partida, lo arregla al siguiente inicio.
+- Todo queda en `%LOCALAPPDATA%\R6PingBooster\audio.log`. "Desactivar" (o "Restaurar todo como estaba") borra la tarea y deja todo normal.
+
+El volumen se cambia con la API de audio de Windows (`IAudioEndpointVolume`) en el dispositivo de salida predeterminado.
+
+**Ajustes recomendados que se hacen una sola vez** (la app los muestra): rango dinámico bajo en el juego (comprime el sonido: pasos más fuertes y disparos más suaves), música en 0, sonido espacial de Windows apagado y el 7.1 virtual del control USB de los audífonos apagado. R6 ya hace su propio sonido 3D, y procesarlo encima hace más difícil ubicar de dónde viene.
 
 ---
 

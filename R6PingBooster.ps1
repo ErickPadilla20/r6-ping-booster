@@ -113,6 +113,7 @@ function Restore-All {
     }
     Save-Backup
     Clear-DnsClientCache -ErrorAction SilentlyContinue
+    if (Get-ScheduledTask -TaskName 'R6PingBooster Audio' -ErrorAction SilentlyContinue) { Disable-AudioAuto }
     Log '=== Restauración completa. Reinicia tu PC. ==='
 }
 
@@ -610,14 +611,13 @@ function Get-ProChanges($pro, [int]$myDpi, [bool]$adapt, [bool]$doSens, [bool]$d
         if ($pro.Brightness) { $lv = Get-LearnedValue 'brightness' $pro.Brightness; if ($lv) { Add-Ch $lv.Section $lv.Key $lv.Value "Brillo = $($pro.Brightness) (aprendido)" } }
         if ($pro.RenderScaling) { $lv = Get-LearnedValue 'render' $pro.RenderScaling; if ($lv) { Add-Ch $lv.Section $lv.Key $lv.Value "Render scaling = $($pro.RenderScaling) (aprendido)" } }
     }
-    if ($doRes -and $pro.Aspect -ne '16:9') {
-        $m = Get-StretchMode $pro.Aspect
+    if ($doRes) {
+        $m = Get-BestNative
         if ($m) {
-            Add-Ch 'DISPLAY_SETTINGS' 'ResolutionWidth' $m.W "Resolución estirada $($m.W)x$($m.H)"
+            Add-Ch 'DISPLAY_SETTINGS' 'ResolutionWidth' $m.W "Resolución nativa $($m.W)x$($m.H)"
             Add-Ch 'DISPLAY_SETTINGS' 'ResolutionHeight' $m.H "Alto $($m.H)"
             Add-Ch 'DISPLAY_SETTINGS' 'RefreshRate' (Format-Inv '{0:F6}' ([double]$m.Hz)) "Frecuencia $($m.Hz) Hz"
             Add-Ch 'DISPLAY_SETTINGS' 'WindowMode' 0 'Pantalla completa'
-            if (-not $script:Learned["aspect|$($pro.Aspect)"]) { Add-Ch 'DISPLAY_SETTINGS' 'AspectRatio' 1 'Relación de aspecto = la de la resolución' }
         }
     }
     if ($doGfx -and $pro.Gfx.Count -gt 0) {
@@ -663,7 +663,7 @@ function Get-ProText($pro, [int]$myDpi, [bool]$adapt) {
     if ($pro.Brightness -and -not $script:Learned['brightness']) { $pend += 'brillo' }
     if ($pro.RenderScaling -and -not $script:Learned['render']) { $pend += 'render scaling' }
     if ($pend.Count -gt 0) { $t += "  · En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la pestaña 6 y se pondrán solos).$nl" }
-    if ($pro.Aspect -ne '16:9' -and -not (Get-StretchMode $pro.Aspect)) { $t += "  · Estirado: tu monitor no tiene $($pro.Aspect); crea $(Get-SuggestedStretch $pro.Aspect) en el panel de NVIDIA/AMD (pestaña 6).$nl" }
+    if ($pro.Aspect -ne '16:9') { $t += "  · Estirado: en R6 NO hace falta resolución personalizada. Usa tu resolución nativa y el juego estira a $($pro.Aspect).$nl" }
     $t += "  · Teclas: $($pro.Name) no publica sus controles; los de R6 se cambian dentro del juego.$nl"
     return $t
 }
@@ -794,6 +794,13 @@ function Get-AspectModes([string]$aspect) {
     } catch {}
     return @($res.Values | Sort-Object H -Descending)
 }
+function Get-BestNative {
+    $nat = Get-NativeMode
+    if (-not $nat) { return $null }
+    $hz = $nat.Hz
+    try { foreach ($m in [R6PB.Disp]::Modes()) { if ($m[0] -eq $nat.W -and $m[1] -eq $nat.H -and $m[2] -gt $hz) { $hz = $m[2] } } } catch {}
+    return [pscustomobject]@{ W=$nat.W; H=$nat.H; Hz=$hz }
+}
 function Get-StretchMode([string]$aspect) { return (Get-AspectModes $aspect | Select-Object -First 1) }
 function Get-SuggestedStretch([string]$aspect) {
     $nat = Get-NativeMode; $ratio = $AspectRatios[$aspect]
@@ -869,6 +876,148 @@ function Get-LearnedValue($id, [double]$gameValue) {
 }
 
 # ==========================================================
+#  AUDIO: PERFIL AUTOMÁTICO PARA R6
+# ==========================================================
+$VolCs = @'
+using System; using System.Runtime.InteropServices;
+namespace R6PBA {
+  [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAudioEndpointVolume {
+    int f1(); int f2(); int f3();
+    int SetMasterVolumeLevel(float db, Guid ctx);
+    int SetMasterVolumeLevelScalar(float level, Guid ctx);
+    int GetMasterVolumeLevel(out float db);
+    int GetMasterVolumeLevelScalar(out float level);
+  }
+  [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDevice { int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
+  [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDeviceEnumerator { int f1(); int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice dev); }
+  [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
+  public class Vol {
+    static IAudioEndpointVolume V() {
+      var e = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom()); IMMDevice d;
+      Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d));
+      var iid = typeof(IAudioEndpointVolume).GUID; object o;
+      Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23, IntPtr.Zero, out o));
+      return (IAudioEndpointVolume)o;
+    }
+    public static float Get() { float v; Marshal.ThrowExceptionForHR(V().GetMasterVolumeLevelScalar(out v)); return v; }
+    public static void Set(float v) { Marshal.ThrowExceptionForHR(V().SetMasterVolumeLevelScalar(v, Guid.Empty)); }
+  }
+}
+'@
+if (-not ('R6PBA.Vol' -as [type])) { try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop } catch {} }
+
+$AudioFile   = Join-Path $AppDir 'audio.json'
+$WatcherFile = Join-Path $AppDir 'R6AudioWatcher.ps1'
+$AudioTask   = 'R6PingBooster Audio'
+$EapoDir     = Join-Path $env:ProgramFiles 'EqualizerAPO\config'
+
+# Ecualizador de partida para Equalizer APO: baja el retumbe de explosiones y realza el rango de pasos/recargas.
+$EqPreset = @'
+# R6 Ping Booster - perfil "pasos" para Rainbow Six Siege (punto de partida, ajústalo a tu gusto)
+Preamp: -6 dB
+Filter: ON LSC Fc 80 Hz Gain -3 dB
+Filter: ON PK Fc 250 Hz Gain -1.5 dB Q 1.0
+Filter: ON PK Fc 1500 Hz Gain 2 dB Q 1.0
+Filter: ON PK Fc 3500 Hz Gain 4 dB Q 1.2
+Filter: ON PK Fc 6000 Hz Gain 2 dB Q 1.5
+'@
+
+function Get-AudioCfg {
+    $c = [pscustomobject]@{ GameVolume = 70; UseEQ = $true }
+    if (Test-Path $AudioFile) { try { $c = Get-Content $AudioFile -Raw | ConvertFrom-Json } catch {} }
+    return $c
+}
+function Save-AudioCfg($c) { $c | ConvertTo-Json | Set-Content -Path $AudioFile -Encoding UTF8 }
+function Get-SysVolume { try { return [int][math]::Round([R6PBA.Vol]::Get() * 100) } catch { return $null } }
+function Set-SysVolume([int]$v) { try { [R6PBA.Vol]::Set([float]($v / 100.0)); return $true } catch { return $false } }
+function Test-Eapo { return (Test-Path (Join-Path $EapoDir 'config.txt')) }
+function Get-AudioTaskState {
+    $t = Get-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue
+    if (-not $t) { return 'off' }
+    return "$($t.State)"
+}
+function Get-Headsets {
+    $d = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Class -in 'AudioEndpoint', 'MEDIA' -and $_.FriendlyName -match 'HyperX|Cloud' })
+    return @($d | Select-Object -ExpandProperty FriendlyName -Unique)
+}
+
+$WatcherBody = @'
+# Vigila Rainbow Six Siege: al abrirlo pone tu perfil de audio y al cerrarlo regresa todo como estaba.
+$ErrorActionPreference = 'SilentlyContinue'
+$dir = Join-Path $env:LOCALAPPDATA 'R6PingBooster'
+$cfgFile = Join-Path $dir 'audio.json'
+$logFile = Join-Path $dir 'audio.log'
+$eapo = Join-Path $env:ProgramFiles 'EqualizerAPO\config'
+$stateFile = Join-Path $dir 'audio-estado.json'
+function L($m) { Add-Content $logFile ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }
+Add-Type -TypeDefinition $VolCs
+function Restore-Normal {
+    if (Test-Path $stateFile) {
+        $st = Get-Content $stateFile -Raw | ConvertFrom-Json
+        if ($null -ne $st.Volume) { [R6PBA.Vol]::Set([float]$st.Volume) }
+        Remove-Item $stateFile -Force
+    }
+    $bak = Join-Path $eapo 'config-antes-r6.txt'
+    if (Test-Path $bak) { Move-Item $bak (Join-Path $eapo 'config.txt') -Force }
+}
+# Si la PC se apagó a mitad de partida, primero deja todo normal
+if (-not (Get-Process -Name 'RainbowSix','RainbowSix_Vulkan','RainbowSix_BE')) { Restore-Normal }
+$inGame = [bool](Test-Path $stateFile)
+L 'Vigilante de audio iniciado.'
+while ($true) {
+    $running = [bool](Get-Process -Name 'RainbowSix','RainbowSix_Vulkan','RainbowSix_BE')
+    if ($running -and -not $inGame) {
+        $inGame = $true
+        $cfg = Get-Content $cfgFile -Raw | ConvertFrom-Json
+        @{ Volume = [R6PBA.Vol]::Get() } | ConvertTo-Json | Set-Content $stateFile
+        [R6PBA.Vol]::Set([float]($cfg.GameVolume / 100.0))
+        if ($cfg.UseEQ -and (Test-Path (Join-Path $eapo 'config.txt')) -and (Test-Path (Join-Path $eapo 'r6-pasos.txt'))) {
+            Copy-Item (Join-Path $eapo 'config.txt') (Join-Path $eapo 'config-antes-r6.txt') -Force
+            Set-Content (Join-Path $eapo 'config.txt') 'Include: r6-pasos.txt' -Encoding ASCII
+        }
+        L "R6 abierto: volumen $($cfg.GameVolume)%, ecualizador de pasos: $($cfg.UseEQ)."
+    } elseif (-not $running -and $inGame) {
+        $inGame = $false
+        Restore-Normal
+        L 'R6 cerrado: audio regresado a la normalidad.'
+    }
+    Start-Sleep -Seconds 3
+}
+'@
+
+function Enable-AudioAuto {
+    $c = Get-AudioCfg; Save-AudioCfg $c
+    $text = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n" + $WatcherBody
+    [IO.File]::WriteAllText($WatcherFile, $text, (New-Object System.Text.UTF8Encoding($true)))
+    if (Test-Eapo) { [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), $EqPreset, [System.Text.Encoding]::ASCII) }
+    $user = "$env:USERDOMAIN\$env:USERNAME"
+    $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$WatcherFile`""
+    $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
+    $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
+    $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    Register-ScheduledTask -TaskName $AudioTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
+    Start-ScheduledTask -TaskName $AudioTask
+    Log "  Perfil de audio automático activado (volumen en partida $($c.GameVolume)%)."
+}
+function Disable-AudioAuto {
+    if (Get-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue) {
+        Stop-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue
+        Unregister-ScheduledTask -TaskName $AudioTask -Confirm:$false -ErrorAction SilentlyContinue
+    }
+    $bak = Join-Path $EapoDir 'config-antes-r6.txt'
+    if (Test-Path $bak) { Move-Item $bak (Join-Path $EapoDir 'config.txt') -Force }
+    $st = Join-Path $AppDir 'audio-estado.json'
+    if (Test-Path $st) {
+        try { $v = (Get-Content $st -Raw | ConvertFrom-Json).Volume; if ($null -ne $v) { [R6PBA.Vol]::Set([float]$v) } } catch {}
+        Remove-Item $st -Force
+    }
+    Log '  Perfil de audio automático desactivado.'
+}
+
+# ==========================================================
 #  INTERFAZ
 # ==========================================================
 function New-Lbl($text, $x, $y, $w, $h, $font = $Font, $color = $Text) {
@@ -912,7 +1061,7 @@ $tabs.Location = New-Object System.Drawing.Point(12, 72)
 $tabs.Size = New-Object System.Drawing.Size(950, 450)
 $tabs.DrawMode = 'OwnerDrawFixed'
 $tabs.SizeMode = 'Fixed'
-$tabs.ItemSize = New-Object System.Drawing.Size(155, 34)
+$tabs.ItemSize = New-Object System.Drawing.Size(132, 34)
 $tabs.Add_DrawItem({
     param($s, $e)
     $sel = ($e.Index -eq $s.SelectedIndex)
@@ -1216,7 +1365,7 @@ $btnReset.Add_Click({
 # ==========================================================
 #  PESTAÑA 3: SERVIDOR DE R6
 # ==========================================================
-$tpSrv = New-Page '3. Servidor de R6'
+$tpSrv = New-Page '3. Servidor'
 $tabs.TabPages.Add($tpSrv)
 
 $tpSrv.Controls.Add((New-Lbl 'Paso 1: revisa que los servidores de Ubisoft estén bien. Paso 2: mide el ping a cada región y guarda la más baja.' 14 10 910 20 $Font $Text))
@@ -1370,7 +1519,7 @@ $tpTips.Controls.Add($tipsBox)
 # ==========================================================
 #  PESTAÑA 5: CONFIGURACIÓN DE PROS
 # ==========================================================
-$tpPro = New-Page '5. Config. de pros'
+$tpPro = New-Page '5. Pros'
 $tabs.TabPages.Add($tpPro)
 
 $tpPro.Controls.Add((New-Lbl 'Jugador:' 14 10 160 20 $FontBold $Muted))
@@ -1410,7 +1559,7 @@ $chkFov   = New-Chk 'Campo de visión (FOV)' 100 $true
 $chkGfx   = New-Chk 'Gráficos' 124 $true
 $chkDisp  = New-Chk 'Pantalla completa, sin VSync, Reflex' 148 $true
 $chkWin   = New-Chk 'Mouse de Windows 6/11 sin aceleración' 172 $true
-$chkRes   = New-Chk 'Resolución estirada del pro' 196 $true
+$chkRes   = New-Chk 'Resolución nativa (el juego estira)' 196 $true
 $tpPro.Controls.AddRange(@($chkAdapt, $chkSens, $chkFov, $chkGfx, $chkDisp, $chkWin, $chkRes))
 
 $btnApplyPro   = New-Btn 'APLICAR CONFIG' 655 226 275 44 -Primary
@@ -1467,10 +1616,6 @@ $btnApplyPro.Add_Click({
         if ($pro.Brightness -and -not $script:Learned['brightness']) { $pend += "brillo $($pro.Brightness)" }
         if ($pro.RenderScaling -and -not $script:Learned['render']) { $pend += "render scaling $($pro.RenderScaling)" }
         if ($pend.Count -gt 0) { $msg += "`n• En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la pestaña 6)" }
-        if ($chkRes.Checked -and $pro.Aspect -ne '16:9') {
-            if (Get-StretchMode $pro.Aspect) { $msg += "`n• Una sola vez: escalado 'Pantalla completa' en el panel de NVIDIA/AMD para verlo estirado" }
-            else { $msg += "`n• Tu monitor no tiene $($pro.Aspect): crea $(Get-SuggestedStretch $pro.Aspect) en el panel de NVIDIA/AMD" }
-        }
         $msg += "`n`nAl entrar al juego revisa el menú de gráficos por si alguno quedó en un nivel distinto."
         Set-Busy $false
         Show-Msg $msg
@@ -1497,7 +1642,7 @@ $btnRestorePro.Add_Click({
 # ==========================================================
 #  PESTAÑA 6: MOUSE Y PANTALLA
 # ==========================================================
-$tpMp = New-Page '6. Mouse y pantalla'
+$tpMp = New-Page '6. Mouse/Pantalla'
 $tabs.TabPages.Add($tpMp)
 
 # ---- Columna izquierda: mouse + resolución estirada ----
@@ -1510,19 +1655,13 @@ $btnMouseSoft = New-Btn 'Abrir el software de mi mouse' 14 96 250 34 -Primary
 $tpMp.Controls.Add($btnMouseSoft)
 $tpMp.Controls.Add((New-Lbl 'El DPI y los Hz se guardan dentro del mouse y cada marca usa su propio sistema: solo su software los puede cambiar.' 272 96 190 44 $FontSm $Muted))
 
-$tpMp.Controls.Add((New-Lbl 'RESOLUCIÓN ESTIRADA' 14 150 300 20 $FontBold $Accent))
-$lblNative = New-Lbl '' 14 172 440 20 $FontSm $Muted
+$tpMp.Controls.Add((New-Lbl 'RESOLUCIÓN Y RELACIÓN DE ASPECTO' 14 150 400 20 $FontBold $Accent))
+$lblNative = New-Lbl '' 14 172 440 20 $FontBold $Text
 $tpMp.Controls.Add($lblNative)
-$lvRes = New-Object System.Windows.Forms.ListView
-$lvRes.View = 'Details'; $lvRes.FullRowSelect = $true; $lvRes.MultiSelect = $false; $lvRes.HideSelection = $false
-$lvRes.Location = New-Object System.Drawing.Point(14, 194); $lvRes.Size = New-Object System.Drawing.Size(270, 120)
-$lvRes.BackColor = $Bg; $lvRes.ForeColor = $Text; $lvRes.BorderStyle = 'None'
-[void]$lvRes.Columns.Add('Aspecto', 70); [void]$lvRes.Columns.Add('Resolución', 110); [void]$lvRes.Columns.Add('Hz', 60)
-$tpMp.Controls.Add($lvRes)
-$btnUseRes = New-Btn 'Usar en el juego' 294 194 160 34 -Primary
+$tpMp.Controls.Add((New-Lbl "En R6 NO necesitas crear una resolución en NVIDIA/AMD: deja tu resolución nativa y elige la relación de aspecto (3:2, 4:3...) en el juego; R6 estira la imagen solo. Así juega Spoit: 1920x1080 con 3:2." 14 194 445 48 $FontSm $Muted))
+$btnUseRes = New-Btn 'Poner mi resolución nativa en el juego' 14 246 300 34 -Primary
 $tpMp.Controls.Add($btnUseRes)
-$tpMp.Controls.Add((New-Lbl 'Solo aparecen las que tu monitor y tarjeta aceptan.' 294 232 160 40 $FontSm $Muted))
-$lblResHelp = New-Lbl '' 14 318 445 82 $FontSm $Text
+$lblResHelp = New-Lbl '' 14 288 445 110 $FontSm $Text
 $tpMp.Controls.Add($lblResHelp)
 
 # ---- Columna derecha: aprender ----
@@ -1565,30 +1704,14 @@ function Update-MouseView {
     if ($script:Mice.Count -gt 0) { $lblMice.Text = 'Detectado: ' + (($script:Mice | ForEach-Object { $_.Name }) -join ', ') }
     else { $lblMice.Text = 'No pude identificar la marca de tu mouse.' }
     $lblMouseTarget.Text = "Para copiar a $($pro.Name): $($pro.DPI) DPI y $($pro.Hz) Hz. Si dejas tu DPI, usa 'Adaptar' en la pestaña 5 y solo cambia los Hz (1000 Hz o más)."
-    $sug = Get-SuggestedStretch $pro.Aspect
-    $m = Get-StretchMode $pro.Aspect
-    if ($pro.Aspect -eq '16:9') { $lblResHelp.Text = "$($pro.Name) juega en 16:9: no necesitas resolución estirada." }
-    elseif ($m) {
-        $lblResHelp.Text = "$($pro.Name) juega en $($pro.Aspect): se usará $($m.W)x$($m.H) a $($m.Hz) Hz.`nPaso único a mano: en el panel de NVIDIA (Ajustar tamaño y posición del escritorio > 'Pantalla completa', escalado en GPU) o AMD (Escalado de GPU activado + 'Pantalla completa') para que se vea estirado y no con barras negras."
-    } else {
-        $lblResHelp.Text = "Tu monitor no ofrece $($pro.Aspect). Créala en el panel: NVIDIA > Cambiar resolución > Personalizar > $sug, o AMD > Pantalla > Resoluciones personalizadas > $sug. Después vuelve aquí y pulsa 'Actualizar' (abre esta pestaña de nuevo)."
-    }
+    $asp = $script:Learned["aspect|$($pro.Aspect)"]
+    if ($pro.Aspect -eq '16:9') { $lblResHelp.Text = "$($pro.Name) juega en 16:9 (sin estirar)." ; $lblResHelp.ForeColor = $Text }
+    elseif ($asp) { $lblResHelp.ForeColor = $Good; $lblResHelp.Text = "✔ La app ya sabe poner $($pro.Aspect): se aplica sola al copiar a $($pro.Name) o con el botón de arriba." }
+    else { $lblResHelp.ForeColor = $Warn; $lblResHelp.Text = "$($pro.Name) usa $($pro.Aspect). Para que la app lo ponga sola, enséñaselo una vez: a la derecha elige 'Relación de aspecto $($pro.Aspect)' > 1. Empezar > cámbialo en el juego (Opciones > Pantalla) > cierra el juego > 2. Ya lo cambié." }
 }
 function Update-ResList {
-    $lvRes.Items.Clear()
-    $nat = Get-NativeMode
-    if ($nat) { $lblNative.Text = "Tu pantalla ahora: $($nat.W)x$($nat.H) a $($nat.Hz) Hz" }
-    foreach ($a in $AspectRatios.Keys) {
-        foreach ($m in (Get-AspectModes $a | Select-Object -First 3)) {
-            $it = New-Object System.Windows.Forms.ListViewItem($a)
-            [void]$it.SubItems.Add("$($m.W)x$($m.H)"); [void]$it.SubItems.Add("$($m.Hz)")
-            $it.Tag = $m
-            [void]$lvRes.Items.Add($it)
-        }
-    }
-    if ($lvRes.Items.Count -eq 0) {
-        $it = New-Object System.Windows.Forms.ListViewItem('—'); [void]$it.SubItems.Add('Ninguna'); [void]$lvRes.Items.Add($it)
-    }
+    $m = Get-BestNative
+    if ($m) { $lblNative.Text = "Tu resolución nativa: $($m.W)x$($m.H) a $($m.Hz) Hz" } else { $lblNative.Text = 'No pude leer tu resolución.' }
 }
 function Update-LearnedList {
     $lbLearned.Items.Clear()
@@ -1622,26 +1745,28 @@ $btnMouseSoft.Add_Click({
 })
 
 $btnUseRes.Add_Click({
-    if ($lvRes.SelectedItems.Count -eq 0 -or -not $lvRes.SelectedItems[0].Tag) { Show-Msg 'Elige una resolución de la lista.'; return }
     $p = $cbProfile.SelectedIndex
     if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini (pestaña 3 > Buscar).'; return }
     if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego primero.' 'Warning'; return }
-    $m = $lvRes.SelectedItems[0].Tag
+    $m = Get-BestNative
+    if (-not $m) { Show-Msg 'No pude leer la resolución de tu monitor.' 'Error'; return }
+    $pro = Get-SelectedPro
     $ini = $script:IniList[$p]; $mine = "$ini.mi-config"
     if (-not (Test-Path $mine)) { Copy-Item $ini $mine }
     $ch = @(
         [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='ResolutionWidth';  Value=$m.W; Label="Resolución $($m.W)x$($m.H)" },
         [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='ResolutionHeight'; Value=$m.H; Label='' },
         [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='RefreshRate'; Value=(Format-Inv '{0:F6}' ([double]$m.Hz)); Label="$($m.Hz) Hz" },
-        [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='WindowMode'; Value=0; Label='Pantalla completa' }
+        [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='WindowMode'; Value=0; Label='Pantalla completa' },
+        [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='UseLetterbox'; Value=0; Label='Sin letterbox' }
     )
-    $asp = $script:Learned["aspect|$($m.Aspect)"]
-    if ($asp) { foreach ($c in $asp.Changes) { $ch += [pscustomobject]@{ Section=$c.Section; Key=$c.Key; Value=$c.Value; Label="Aspecto $($m.Aspect) (aprendido)" } } }
-    else { $ch += [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='AspectRatio'; Value=1; Label='Relación de aspecto = la de la resolución' } }
+    $asp = $script:Learned["aspect|$($pro.Aspect)"]
+    if ($asp) { foreach ($c in $asp.Changes) { $ch += [pscustomobject]@{ Section=$c.Section; Key=$c.Key; Value=$c.Value; Label="Aspecto $($pro.Aspect)" } } }
     $r = Set-IniKeys $ini $ch
-    Log "  Resolución del juego: $($m.W)x$($m.H) a $($m.Hz) Hz ($($r.Applied.Count) claves cambiadas)."
-    foreach ($c in $r.Skipped) { Log "  – No existe '$($c.Key)' en tu archivo." }
-    Show-Msg "Listo: R6 abrirá en $($m.W)x$($m.H) a $($m.Hz) Hz en pantalla completa.`n`nPara que se vea estirado (sin barras negras), pon el escalado en 'Pantalla completa' en el panel de NVIDIA o AMD (una sola vez)."
+    Log "  Resolución del juego: $($m.W)x$($m.H) a $($m.Hz) Hz, pantalla completa ($($r.Applied.Count) claves)."
+    $extra = "`n`nRelación de aspecto: ponla en $($pro.Aspect) en el juego (Opciones > Pantalla), o enséñasela a la app para que lo haga sola."
+    if ($asp) { $extra = "`nRelación de aspecto $($pro.Aspect) aplicada." }
+    Show-Msg ("Listo: R6 abrirá en $($m.W)x$($m.H) a $($m.Hz) Hz en pantalla completa." + $extra)
 })
 
 $btnLearnStart.Add_Click({
@@ -1674,6 +1799,98 @@ $btnLearnClear.Add_Click({
 })
 
 $lbPros.SelectedIndex = 0
+
+# ==========================================================
+#  PESTAÑA 7: AUDIO
+# ==========================================================
+$tpAud = New-Page '7. Audio'
+$tabs.TabPages.Add($tpAud)
+
+# ---- Izquierda: perfil automático ----
+$tpAud.Controls.Add((New-Lbl 'TUS AUDÍFONOS' 14 10 300 20 $FontBold $Accent))
+$lblHs = New-Lbl '' 14 32 445 54 $FontSm $Text
+$tpAud.Controls.Add($lblHs)
+
+$tpAud.Controls.Add((New-Lbl 'PERFIL AUTOMÁTICO (se activa al abrir R6 y se quita al cerrarlo)' 14 92 445 20 $FontBold $Accent))
+$tpAud.Controls.Add((New-Lbl 'Volumen de Windows mientras juegas:' 14 118 250 20 $Font $Text))
+$lblVol = New-Lbl '70%' 404 118 55 20 $FontBold $Accent
+$tpAud.Controls.Add($lblVol)
+$tbVol = New-Object System.Windows.Forms.TrackBar
+$tbVol.Minimum = 5; $tbVol.Maximum = 100; $tbVol.TickFrequency = 10; $tbVol.Value = 70
+$tbVol.Location = New-Object System.Drawing.Point(10, 140); $tbVol.Size = New-Object System.Drawing.Size(300, 40)
+$tbVol.BackColor = $Panel
+$tpAud.Controls.Add($tbVol)
+$btnVolNow = New-Btn 'Usar mi volumen actual' 318 140 141 30
+$tpAud.Controls.Add($btnVolNow)
+
+$chkEq = New-Object System.Windows.Forms.CheckBox
+$chkEq.Text = 'Ecualizador para pasos (Equalizer APO)'; $chkEq.Checked = $true
+$chkEq.ForeColor = $Text; $chkEq.Font = $Font
+$chkEq.Location = New-Object System.Drawing.Point(14, 186); $chkEq.Size = New-Object System.Drawing.Size(300, 22)
+$tpAud.Controls.Add($chkEq)
+$btnEapo = New-Btn 'Descargar Equalizer APO' 318 182 141 30
+$tpAud.Controls.Add($btnEapo)
+$lblEq = New-Lbl '' 14 210 445 46 $FontSm $Muted
+$tpAud.Controls.Add($lblEq)
+
+$btnAudOn  = New-Btn 'ACTIVAR AUTOMÁTICO' 14 262 220 42 -Primary
+$btnAudOff = New-Btn 'Desactivar' 242 262 120 42
+$tpAud.Controls.AddRange(@($btnAudOn, $btnAudOff))
+$lblAudState = New-Lbl '' 14 310 445 88 $Font $Text
+$tpAud.Controls.Add($lblAudState)
+
+# ---- Derecha: ajustes del juego y de Windows ----
+$tpAud.Controls.Add((New-Lbl 'EN EL JUEGO (una sola vez, R6 los guarda)' 480 10 440 20 $FontBold $Accent))
+$gameTips = @"
+•  Rango dinámico: BAJO (si ves "Modo noche", ese). Comprime:
+   los pasos suben y los disparos/explosiones bajan.
+•  Volumen de música: 0  ·  Efectos: 100  ·  General: 80-100
+   (el volumen real lo controla la app con Windows).
+•  Chat de voz: pulsar para hablar, volumen a tu gusto.
+
+EN WINDOWS (una sola vez)
+•  Sonido espacial: DESACTIVADO (Configuración > Sistema > Sonido
+   > tus audífonos > Sonido espacial). R6 ya hace su propio
+   sonido 3D; encima de él, Windows Sonic o el 7.1 virtual
+   lo deforman y es más difícil saber de dónde viene.
+•  Si tus HyperX tienen control USB con botón 7.1: déjalo
+   APAGADO (sin luz) para jugar R6.
+"@
+$tipsAud = New-Object System.Windows.Forms.TextBox
+$tipsAud.Multiline = $true; $tipsAud.ReadOnly = $true; $tipsAud.BorderStyle = 'None'
+$tipsAud.Location = New-Object System.Drawing.Point(480, 34); $tipsAud.Size = New-Object System.Drawing.Size(445, 330)
+$tipsAud.BackColor = $Panel; $tipsAud.ForeColor = $Text; $tipsAud.Font = New-Object System.Drawing.Font('Consolas', 9)
+$tipsAud.Text = $gameTips -replace "(?<!\r)\n", "`r`n"
+$tpAud.Controls.Add($tipsAud)
+$btnSoundSet = New-Btn 'Abrir configuración de sonido' 480 366 240 32
+$tpAud.Controls.Add($btnSoundSet)
+
+function Update-AudioView {
+    $hs = @(Get-Headsets)
+    if ($hs.Count -gt 0) { $lblHs.Text = "Detectado: $($hs -join ', ').`nSi aparece como dispositivo USB, el 7.1 virtual está en el control del cable: apágalo para R6." ; $lblHs.ForeColor = $Good }
+    else { $lblHs.Text = "No veo unos HyperX por USB: si van por cable de 3.5 mm está bien, no hay 7.1 que apagar. Asegúrate de que sean tu salida predeterminada en Windows."; $lblHs.ForeColor = $Text }
+    if (Test-Eapo) { $lblEq.Text = 'Equalizer APO instalado. En partida usa un ecualizador que baja el retumbe y realza el rango de pasos; al salir regresa tu ecualizador normal.'; $lblEq.ForeColor = $Good }
+    else { $lblEq.Text = 'Para el ecualizador instala Equalizer APO (gratis) y en su instalador marca tus audífonos. Sin él, el perfil solo cambia el volumen.'; $lblEq.ForeColor = $Warn }
+    $st = Get-AudioTaskState
+    if ($st -eq 'off') { $lblAudState.Text = 'Estado: desactivado.'; $lblAudState.ForeColor = $Muted }
+    else { $lblAudState.Text = "Estado: ACTIVO ($st). Arranca solo al iniciar sesión en Windows. Cuando abras R6 pondrá tu volumen de partida$(if ($chkEq.Checked -and (Test-Eapo)) { ' y el ecualizador de pasos' }); al cerrarlo regresa todo como estaba. Registro: audio.log"; $lblAudState.ForeColor = $Good }
+}
+$tbVol.Add_ValueChanged({ $lblVol.Text = "$($tbVol.Value)%" })
+$btnVolNow.Add_Click({ $v = Get-SysVolume; if ($null -ne $v) { $tbVol.Value = [math]::Max(5, $v) } else { Show-Msg 'No pude leer el volumen de Windows.' } })
+$btnEapo.Add_Click({ Start-Process 'https://sourceforge.net/projects/equalizerapo/' })
+$btnSoundSet.Add_Click({ Start-Process 'ms-settings:sound' })
+$btnAudOn.Add_Click({
+    $c = [pscustomobject]@{ GameVolume = $tbVol.Value; UseEQ = [bool]$chkEq.Checked }
+    Save-AudioCfg $c
+    try { Enable-AudioAuto; Update-AudioView; Show-Msg "Perfil de audio activado.`n`nAl abrir R6: volumen $($c.GameVolume)%$(if ($c.UseEQ -and (Test-Eapo)) { ' + ecualizador de pasos' }).`nAl cerrarlo: todo regresa como estaba.`n`nSe activa solo cada vez que inicias sesión en Windows." }
+    catch { Log "  Error activando audio: $($_.Exception.Message)"; Show-Msg "No se pudo activar: $($_.Exception.Message)" 'Error' }
+})
+$btnAudOff.Add_Click({ Disable-AudioAuto; Update-AudioView })
+$tpAud.Add_Enter({
+    $c = Get-AudioCfg
+    $tbVol.Value = [math]::Min(100, [math]::Max(5, [int]$c.GameVolume)); $chkEq.Checked = [bool]$c.UseEQ
+    Update-AudioView
+})
 
 # ---------- Arranque ----------
 $form.Add_Shown({
