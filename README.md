@@ -176,24 +176,28 @@ Antes del primer cambio se guarda tu archivo como `GameSettings.ini.mi-config`, 
 
 Desde ese momento, al copiar la config de un pro, la relación de aspecto, el brillo y el render scaling se ponen solos.
 
-### 7. Audio
+### 7. Audio y modo juego automático
 
-**Perfil automático.** Al pulsar **"ACTIVAR AUTOMÁTICO"** la app crea una tarea programada de Windows (`R6PingBooster Audio`) que arranca al iniciar sesión y vigila si R6 está abierto (`RainbowSix.exe`, `RainbowSix_Vulkan.exe`, `RainbowSix_BE.exe`):
+**Salida de audio para R6.** Lista tus salidas (audífonos, bocinas, monitor HDMI…) y marca tus audífonos. "Usarla ya" la deja como salida predeterminada de Windows. Si no lo haces, la app cambia a ella sola al abrir R6 (y con el botón JUGAR, antes de abrirlo) y regresa la anterior al cerrar.
 
-- **Al abrir R6:** guarda tu volumen de Windows, pone tu volumen de partida y, si tienes [Equalizer APO](https://sourceforge.net/projects/equalizerapo/), activa un ecualizador de "pasos" (`r6-pasos.txt`: baja el retumbe de explosiones y realza los medios-altos donde se oyen pasos y recargas).
-- **Opcional al abrir R6:** sube la prioridad del juego a alta (20 s después de abrirlo; si el anticheat no lo deja, queda anotado) y cierra apps de descargas/nube.
-- **Al cerrar R6:** regresa tu volumen y tu ecualizador normal. Si la PC se apagó a mitad de partida, lo arregla al siguiente inicio.
-- Todo queda en `%LOCALAPPDATA%\R6PingBooster\audio.log`. "Desactivar" (o "Restaurar todo como estaba") borra la tarea y deja todo normal.
+**Modo juego automático.** "ACTIVAR AUTOMÁTICO" crea una tarea programada de Windows (`R6PingBooster Audio`) que arranca al iniciar sesión y vigila si R6 está abierto. Al abrir el juego:
 
-El volumen se cambia con la API de audio de Windows (`IAudioEndpointVolume`) en el dispositivo de salida predeterminado.
+- Pone tus audífonos como salida, si no lo eran.
+- Pone tu volumen de partida.
+- **Baja la música, el navegador y las demás apps** al porcentaje que elijas (Discord, TeamSpeak, Mumble y el propio R6 nunca se bajan).
+- Activa el **ecualizador de pasos** si tienes [Equalizer APO](https://sourceforge.net/projects/equalizerapo/). Hay tres: *Pasos (recomendado)*, *Pasos fuerte* y *Suave*. Bajan el retumbe de las explosiones (graves) y realzan los medios-altos donde se oyen pasos, recargas y vidrios. Con **"Probar"** lo escuchas antes de jugar.
+- Opcional: sube la prioridad del juego y cierra apps de descargas o nube.
 
-**Ajustes recomendados que se hacen una sola vez** (la app los muestra): rango dinámico bajo en el juego (comprime el sonido: pasos más fuertes y disparos más suaves), música en 0, sonido espacial de Windows apagado y el 7.1 virtual del control USB de los audífonos apagado. R6 ya hace su propio sonido 3D, y procesarlo encima hace más difícil ubicar de dónde viene.
+Al cerrar R6 regresa todo: salida, volumen, el volumen de cada app y tu ecualizador. Si la PC se apagó a mitad de partida, lo arregla al siguiente inicio. Todo queda en `%LOCALAPPDATA%\R6PingBooster\audio.log`.
 
----
+**Sin atenuación en llamadas.** Windows baja el volumen de todo cuando detecta una llamada (Discord, por ejemplo), y eso incluye al juego. La app lo desactiva (`UserDuckingPreference = 3`, "No hacer nada"), con respaldo para revertirlo.
 
-## Qué puede y qué no puede hacer
+**Cómo lo hace:** con la API de audio de Windows (Core Audio). `IAudioEndpointVolume` para el volumen, `IAudioSessionManager2` para el volumen de cada app e `IPolicyConfig` para la salida predeterminada; esta última es la misma interfaz interna que usan los programas para cambiar de audífonos a bocinas.
 
-Ningún programa puede acortar la distancia física entre tu casa y el servidor. Lo que sí hace esta app es quitar los retrasos que agregan **tu PC y tu red de casa**: Wi-Fi, ahorro de energía, apps en segundo plano, ajustes de Windows y el servidor equivocado. Ahí es donde normalmente están los picos de lag, la pérdida de paquetes y los enemigos que se teletransportan.
+**Ajustes que se hacen una sola vez** (la app los muestra):
+- En el juego: rango dinámico bajo (pasos más fuertes, disparos más suaves) y música en 0.
+- En Windows: sonido espacial apagado y el 7.1 virtual del control USB de los audífonos apagado. R6 ya hace su propio sonido 3D y procesarlo encima hace más difícil ubicar de dónde viene.
+- No uses al mismo tiempo la "ecualización de sonoridad" de Windows y el ecualizador de la app.
 
 ## Pruebas automáticas
 
