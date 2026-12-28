@@ -9,7 +9,7 @@ jobs:
   windows:
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
 
       - name: Pruebas de la lógica (Windows PowerShell 5.1, el que trae Windows)
         shell: powershell
@@ -26,6 +26,6 @@ jobs:
         run: |
           Install-PackageProvider -Name NuGet -Force -Scope CurrentUser | Out-Null
           Install-Module PSScriptAnalyzer -Force -Scope CurrentUser -SkipPublisherCheck
-          $r = Invoke-ScriptAnalyzer -Path .\R6PingBooster.ps1, .\tests\run-tests.ps1 -Severity Error
+          $r = @('.\R6PingBooster.ps1', '.\tests\run-tests.ps1') | ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Error }
           $r | Format-Table RuleName, Line, Message -AutoSize | Out-String -Width 300 | Write-Host
           if ($r) { exit 1 }
