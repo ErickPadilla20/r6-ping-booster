@@ -1,5 +1,7 @@
 # R6 Ping Booster
 
+[![Pruebas en Windows](https://github.com/ErickPadilla20/r6-ping-booster/actions/workflows/pruebas.yml/badge.svg)](https://github.com/ErickPadilla20/r6-ping-booster/actions/workflows/pruebas.yml)
+
 Optimizador de red para **Rainbow Six Siege** en Windows 10/11. Tiene interfaz gráfica, no hay que instalar nada y **todos los cambios se pueden revertir** con un clic.
 
 Mide tu conexión, te dice dónde está el problema (Wi-Fi, router, proveedor o servidor), aplica los ajustes de red de Windows que más se recomiendan para juegos competitivos, te ayuda a fijar el servidor de R6 con menos ping y **copia la configuración de mouse y gráficos de jugadores profesionales** como Spoit.
@@ -16,7 +18,7 @@ Mide tu conexión, te dice dónde está el problema (Wi-Fi, router, proveedor o 
    1. **Diagnóstico**: "Probar mi conexión" y "Medir velocidad de DNS".
    2. **Optimizar**: deja marcadas las recomendadas y pulsa "APLICAR SELECCIONADAS".
    3. **Servidor de R6**: con el juego cerrado, pulsa "MEDIR PING A CADA REGIÓN" y guarda la más baja.
-4. Reinicia la PC y revisa tu ping en el marcador de la partida.
+4. Reinicia la PC y abre el juego con el botón **▶ JUGAR R6** (o como siempre) y revisa tu ping en el marcador de la partida.
 
 Si Windows muestra *"Windows protegió su PC"*, haz clic en **Más información → Ejecutar de todas formas**. Sale porque el script no está firmado digitalmente. El código completo está en `R6PingBooster.ps1` para que puedas revisarlo.
 
@@ -33,6 +35,16 @@ Si Windows muestra *"Windows protegió su PC"*, haz clic en **Más información 
 | `LEEME.txt` | Instrucciones cortas para quien descargue la carpeta. |
 
 Al abrirse, el script revisa si tiene permisos de administrador. Si no los tiene, se vuelve a abrir pidiéndolos (UAC), porque casi todos los ajustes de red viven en `HKLM` y en `netsh`.
+
+### Botón JUGAR R6
+
+Arriba a la derecha. Limpia la caché DNS, ofrece cerrar las apps que usan tu internet (OneDrive, torrents…) y abre el juego. Detecta si lo tienes en **Steam** (busca `appmanifest_359550.acf` en tus bibliotecas) o en **Ubisoft Connect** (busca en el registro la instalación cuya carpeta es la de Rainbow Six y usa su ID).
+
+### Recuerda tus ajustes y avisa de versiones nuevas
+
+- Al cerrar guarda el pro elegido, tu DPI y tu perfil de R6 en `%LOCALAPPDATA%\R6PingBooster\ajustes.json`.
+- Al abrir revisa `version.txt` en este repositorio; si hay una versión nueva, aparece un aviso arriba que abre esta página.
+- Arriba se ve el estado: cuántos cambios hay aplicados y si el modo juego automático está activo.
 
 ### Sistema de respaldo
 
@@ -67,6 +79,8 @@ Para cada uno calcula el promedio, el mínimo, el máximo, el **jitter** (cuánt
 | Pérdida de paquetes | Que reinicies el router y revises el cable o llames a tu proveedor. |
 | Jitter alto hacia internet | Que algo o alguien está usando tu internet. |
 | Latencia alta hacia internet | Que puede ser tu proveedor o la distancia, y que elijas un servidor más cercano. |
+
+**Ping con carga (bufferbloat)** mide tu ping en reposo y luego con la conexión llena de descargas (4 descargas a la vez desde `speed.cloudflare.com`). La diferencia dice cuánto lag agrega tu router cuando alguien descarga o ve videos, y le pone una calificación de A+ a F. Si sale C o peor, te recomienda activar QoS/SQM en el router. Usa algunos cientos de MB de datos.
 
 **Medir velocidad de DNS** resuelve varios dominios (ubisoft.com, ubi.com, discord.com…) contra tu DNS actual, Cloudflare, Google, Quad9 y OpenDNS, y recuerda el más rápido para usarlo en la pestaña 2.
 
@@ -167,6 +181,7 @@ Desde ese momento, al copiar la config de un pro, la relación de aspecto, el br
 **Perfil automático.** Al pulsar **"ACTIVAR AUTOMÁTICO"** la app crea una tarea programada de Windows (`R6PingBooster Audio`) que arranca al iniciar sesión y vigila si R6 está abierto (`RainbowSix.exe`, `RainbowSix_Vulkan.exe`, `RainbowSix_BE.exe`):
 
 - **Al abrir R6:** guarda tu volumen de Windows, pone tu volumen de partida y, si tienes [Equalizer APO](https://sourceforge.net/projects/equalizerapo/), activa un ecualizador de "pasos" (`r6-pasos.txt`: baja el retumbe de explosiones y realza los medios-altos donde se oyen pasos y recargas).
+- **Opcional al abrir R6:** sube la prioridad del juego a alta (20 s después de abrirlo; si el anticheat no lo deja, queda anotado) y cierra apps de descargas/nube.
 - **Al cerrar R6:** regresa tu volumen y tu ecualizador normal. Si la PC se apagó a mitad de partida, lo arregla al siguiente inicio.
 - Todo queda en `%LOCALAPPDATA%\R6PingBooster\audio.log`. "Desactivar" (o "Restaurar todo como estaba") borra la tarea y deja todo normal.
 
@@ -179,6 +194,16 @@ El volumen se cambia con la API de audio de Windows (`IAudioEndpointVolume`) en 
 ## Qué puede y qué no puede hacer
 
 Ningún programa puede acortar la distancia física entre tu casa y el servidor. Lo que sí hace esta app es quitar los retrasos que agregan **tu PC y tu red de casa**: Wi-Fi, ahorro de energía, apps en segundo plano, ajustes de Windows y el servidor equivocado. Ahí es donde normalmente están los picos de lag, la pérdida de paquetes y los enemigos que se teletransportan.
+
+## Pruebas automáticas
+
+Cada cambio que se sube a este repositorio se prueba en un Windows real con GitHub Actions ([`pruebas.yml`](.github/workflows/pruebas.yml)):
+
+1. **`tests/run-tests.ps1`** con Windows PowerShell 5.1 (el que trae Windows): conversión de sensibilidad para cada pro y DPI, lectura y escritura de `GameSettings.ini`, el modo "aprender", que los números se escriban con punto aunque Windows esté en español, el vigilante del modo juego y que compilen las partes que hablan con Windows (volumen y resoluciones).
+2. **La ventana completa en modo prueba** (`R6PB_TEST=1`): crea las 7 pestañas y ejecuta cada pantalla sin mostrarla.
+3. **PSScriptAnalyzer** para detectar errores.
+
+Para correr las pruebas en tu PC: `powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1`
 
 ## Requisitos
 

@@ -14,7 +14,7 @@ CÓMO USARLO
    Pestaña 6: abre el software de tu mouse, pon tu resolución nativa y enseña a la app tu
    relación de aspecto, brillo y render scaling ("Aprender de mi juego").
    Pestaña 7: elige tu volumen de partida y pulsa "ACTIVAR AUTOMÁTICO".
-7. Reinicia la PC.
+7. Reinicia la PC y abre el juego con el botón "JUGAR R6".
 
 Si Windows muestra "Windows protegió su PC", haz clic en "Más información" > "Ejecutar de todas formas"
 (sale porque el script no está firmado).
