@@ -3698,7 +3698,7 @@ function Update-AudioView {
     $eapo = Test-Eapo
     if (-not $eapo) {
         $lblEq.Text = 'Instala Equalizer APO (gratis) y en su instalador marca tus audífonos. Sin él no hay ecualizador, Spatial Audio ni potencia.'; $lblEq.ForeColor = $Warn
-        $btnEapo.Text = 'Descargar Equalizer APO'
+        $btnEapo.Text = 'Descargar APO'
     } else {
         $btnEapo.Text = 'Elegir salida en APO'
         $chkOut = $o; if (-not $chkOut) { $chkOut = $def }
