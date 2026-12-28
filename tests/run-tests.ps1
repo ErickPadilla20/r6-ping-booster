@@ -16,11 +16,11 @@ Check 'El script no tiene errores de sintaxis' ($err.Count -eq 0) (($err | ForEa
 
 # 2. Cargar funciones y datos (sin la ventana)
 $funcs = 'Convert-Sens','Set-IniKeys','Get-ProChanges','Format-Inv','Get-IniMap','Complete-Learn','Get-LearnedValue','Get-ProText',
-         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion'
+         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion','Get-EqText'
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $funcs -contains $args[0].Name }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
-$vars = '^\$(Pros|QualityMap|FilterMap|AAMap|GfxNames|AdsKeys|LearnItems|RegionNames|FallbackDataCenters|VolCs|WatcherBody|EqPreset|AspectRatios|AppVersion)$'
+$vars = '^\$(Pros|QualityMap|FilterMap|AAMap|GfxNames|AdsKeys|LearnItems|RegionNames|FallbackDataCenters|VolCs|WatcherBody|EqPresets|AspectRatios|AppVersion)$'
 foreach ($a in $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -match $vars }) {
     . ([scriptblock]::Create($a.Extent.Text))
 }
@@ -105,7 +105,16 @@ Check 'version.txt coincide con la app' ((Test-Path $vt) -and ((Get-Content $vt 
 $wt = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n" + $WatcherBody
 $e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($wt, [ref]$null, [ref]$e2)
 Check 'El vigilante del modo juego no tiene errores' ($e2.Count -eq 0)
-try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop; Check 'Código de volumen compila' $true } catch { Check 'Código de volumen compila' $false $_.Exception.Message }
+try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop; Check 'Código de audio de Windows compila' $true } catch { Check 'Código de audio de Windows compila' $false $_.Exception.Message }
+foreach ($k in $EqPresets.Keys) {
+    $eq = Get-EqText $k
+    Check "Ecualizador '$k' es válido para Equalizer APO" (($eq -match 'Preamp: -\d') -and ($eq -match 'Filter: ON PK') -and -not ($eq -match '[^\x00-\x7F]')) $eq
+}
+Check 'Ecualizador desconocido usa el recomendado' ((Get-EqText 'no existe') -match 'recomendado')
+if (-not ($IsLinux -or $IsMacOS)) {
+    try { $outs = [R6PBA.Vol]::Devices(); Write-Host "  info  salidas de audio en esta PC: $($outs.Count)" } catch { Write-Host "  info  esta PC no tiene salidas de audio activas ($($_.Exception.Message.Split([char]10)[0]))" }
+    try { $ss = [R6PBA.Vol]::Sessions(); Write-Host "  info  apps con sonido: $($ss.Count)" } catch { Write-Host '  info  sin sesiones de audio' }
+}
 $disp = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -match "^if \(-not \('R6PB.Disp'" } | Select-Object -First 1
 try { . ([scriptblock]::Create($disp.Extent.Text)); $modes = [R6PB.Disp]::Modes(); Check "Lee resoluciones del monitor ($($modes.Count) modos)" ([bool]('R6PB.Disp' -as [type])) } catch { Check 'Lee resoluciones del monitor' $false $_.Exception.Message }
 if ($IsLinux -or $IsMacOS) { Write-Host '  (omitido: Equalizer APO / tareas programadas solo existen en Windows)' }

@@ -883,34 +883,166 @@ function Get-LearnedValue($id, [double]$gameValue) {
 }
 
 # ==========================================================
-#  AUDIO: PERFIL AUTOMÁTICO PARA R6
+#  AUDIO: MODO JUEGO AUTOMÁTICO PARA R6
 # ==========================================================
+# Puente con el audio de Windows (Core Audio): volumen, salida predeterminada y volumen por app.
 $VolCs = @'
-using System; using System.Runtime.InteropServices;
+using System; using System.Collections.Generic; using System.Globalization; using System.Runtime.InteropServices;
 namespace R6PBA {
-  [Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IAudioEndpointVolume {
-    int f1(); int f2(); int f3();
-    int SetMasterVolumeLevel(float db, Guid ctx);
-    int SetMasterVolumeLevelScalar(float level, Guid ctx);
-    int GetMasterVolumeLevel(out float db);
-    int GetMasterVolumeLevelScalar(out float level);
+  [StructLayout(LayoutKind.Sequential)] struct PROPERTYKEY { public Guid fmtid; public int pid; }
+  [StructLayout(LayoutKind.Explicit)] struct PROPVARIANT { [FieldOffset(0)] public short vt; [FieldOffset(8)] public IntPtr p; [FieldOffset(16)] public IntPtr p2; }
+
+  [ComImport, Guid("886d8eeb-8cf2-4446-8d02-cdba1dbdcf99"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPropertyStore {
+    [PreserveSig] int GetCount(out int c);
+    [PreserveSig] int GetAt(int i, out PROPERTYKEY k);
+    [PreserveSig] int GetValue(ref PROPERTYKEY k, out PROPVARIANT v);
   }
-  [Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IMMDevice { int Activate(ref Guid id, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o); }
-  [Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
-  interface IMMDeviceEnumerator { int f1(); int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice dev); }
+  [ComImport, Guid("D666063F-1587-4E43-81F1-B948E807363F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDevice {
+    [PreserveSig] int Activate(ref Guid iid, int ctx, IntPtr p, [MarshalAs(UnmanagedType.IUnknown)] out object o);
+    [PreserveSig] int OpenPropertyStore(int access, out IPropertyStore ps);
+    [PreserveSig] int GetId([MarshalAs(UnmanagedType.LPWStr)] out string id);
+    [PreserveSig] int GetState(out int st);
+  }
+  [ComImport, Guid("0BD7A1BE-7A1A-44DB-8397-CC5392387B5E"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDeviceCollection {
+    [PreserveSig] int GetCount(out int c);
+    [PreserveSig] int Item(int i, out IMMDevice d);
+  }
+  [ComImport, Guid("A95664D2-9614-4F35-A746-DE8DB63617E6"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IMMDeviceEnumerator {
+    [PreserveSig] int EnumAudioEndpoints(int flow, int mask, out IMMDeviceCollection col);
+    [PreserveSig] int GetDefaultAudioEndpoint(int flow, int role, out IMMDevice dev);
+  }
   [ComImport, Guid("BCDE0395-E52F-467C-8E3D-C4579291692E")] class MMDeviceEnumeratorCom { }
-  public class Vol {
-    static IAudioEndpointVolume V() {
-      var e = (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom()); IMMDevice d;
-      Marshal.ThrowExceptionForHR(e.GetDefaultAudioEndpoint(0, 1, out d));
-      var iid = typeof(IAudioEndpointVolume).GUID; object o;
-      Marshal.ThrowExceptionForHR(d.Activate(ref iid, 23, IntPtr.Zero, out o));
-      return (IAudioEndpointVolume)o;
+
+  [ComImport, Guid("5CDF2C82-841E-4546-9722-0CF74078229A"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAudioEndpointVolume {
+    [PreserveSig] int RegisterControlChangeNotify(IntPtr n);
+    [PreserveSig] int UnregisterControlChangeNotify(IntPtr n);
+    [PreserveSig] int GetChannelCount(out int c);
+    [PreserveSig] int SetMasterVolumeLevel(float db, ref Guid ctx);
+    [PreserveSig] int SetMasterVolumeLevelScalar(float level, ref Guid ctx);
+    [PreserveSig] int GetMasterVolumeLevel(out float db);
+    [PreserveSig] int GetMasterVolumeLevelScalar(out float level);
+  }
+  // IPolicyConfig (interfaz interna de Windows 7-11 usada por los programas que cambian la salida predeterminada)
+  [ComImport, Guid("f8679f50-850a-41cf-9c72-430f290290c8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IPolicyConfig {
+    [PreserveSig] int GetMixFormat(IntPtr a, IntPtr b);
+    [PreserveSig] int GetDeviceFormat(IntPtr a, int b, IntPtr c);
+    [PreserveSig] int ResetDeviceFormat(IntPtr a);
+    [PreserveSig] int SetDeviceFormat(IntPtr a, IntPtr b, IntPtr c);
+    [PreserveSig] int GetProcessingPeriod(IntPtr a, int b, IntPtr c, IntPtr d);
+    [PreserveSig] int SetProcessingPeriod(IntPtr a, IntPtr b);
+    [PreserveSig] int GetShareMode(IntPtr a, IntPtr b);
+    [PreserveSig] int SetShareMode(IntPtr a, IntPtr b);
+    [PreserveSig] int GetPropertyValue(IntPtr a, IntPtr b, IntPtr c);
+    [PreserveSig] int SetPropertyValue(IntPtr a, IntPtr b, IntPtr c);
+    [PreserveSig] int SetDefaultEndpoint([MarshalAs(UnmanagedType.LPWStr)] string id, int role);
+  }
+  [ComImport, Guid("870af99c-171d-4f9e-af0d-e63df40c2bc9")] class PolicyConfigClient { }
+
+  [ComImport, Guid("77AA99A0-1BD6-484F-8BC7-2C654C9A9B6F"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAudioSessionManager2 {
+    [PreserveSig] int GetAudioSessionControl(IntPtr a, int b, IntPtr c);
+    [PreserveSig] int GetSimpleAudioVolume(IntPtr a, int b, IntPtr c);
+    [PreserveSig] int GetSessionEnumerator(out IAudioSessionEnumerator e);
+  }
+  [ComImport, Guid("E2F5BB11-0570-40CA-ACDD-3AA01277DEE8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAudioSessionEnumerator {
+    [PreserveSig] int GetCount(out int c);
+    [PreserveSig] int GetSession(int i, out IAudioSessionControl2 s);
+  }
+  [ComImport, Guid("bfb7ff88-7239-4fc9-8fa2-07c950be9c6d"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IAudioSessionControl2 {
+    [PreserveSig] int GetState(out int s);
+    [PreserveSig] int GetDisplayName(out IntPtr n);
+    [PreserveSig] int SetDisplayName(IntPtr n, IntPtr c);
+    [PreserveSig] int GetIconPath(out IntPtr p);
+    [PreserveSig] int SetIconPath(IntPtr p, IntPtr c);
+    [PreserveSig] int GetGroupingParam(out Guid g);
+    [PreserveSig] int SetGroupingParam(IntPtr g, IntPtr c);
+    [PreserveSig] int RegisterAudioSessionNotification(IntPtr n);
+    [PreserveSig] int UnregisterAudioSessionNotification(IntPtr n);
+    [PreserveSig] int GetSessionIdentifier(out IntPtr s);
+    [PreserveSig] int GetSessionInstanceIdentifier(out IntPtr s);
+    [PreserveSig] int GetProcessId(out int pid);
+  }
+  [ComImport, Guid("87CE5498-68D6-44E5-9215-6DA47EF883D8"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface ISimpleAudioVolume {
+    [PreserveSig] int SetMasterVolume(float level, ref Guid ctx);
+    [PreserveSig] int GetMasterVolume(out float level);
+  }
+
+  public static class Vol {
+    [DllImport("ole32.dll")] static extern int PropVariantClear(ref PROPVARIANT pv);
+    static void Check(int hr) { if (hr < 0) Marshal.ThrowExceptionForHR(hr); }
+    static IMMDeviceEnumerator En() { return (IMMDeviceEnumerator)(new MMDeviceEnumeratorCom()); }
+    static IMMDevice Def() { IMMDevice d; Check(En().GetDefaultAudioEndpoint(0, 1, out d)); return d; }
+    static object Act(IMMDevice d, Guid iid) { object o; Check(d.Activate(ref iid, 23, IntPtr.Zero, out o)); return o; }
+    static IAudioEndpointVolume Ep() { return (IAudioEndpointVolume)Act(Def(), typeof(IAudioEndpointVolume).GUID); }
+
+    public static float Get() { float v; Check(Ep().GetMasterVolumeLevelScalar(out v)); return v; }
+    public static void Set(float v) { Guid g = Guid.Empty; Check(Ep().SetMasterVolumeLevelScalar(Math.Max(0f, Math.Min(1f, v)), ref g)); }
+    public static string DefaultId() { string id; Check(Def().GetId(out id)); return id; }
+
+    static string Name(IMMDevice d) {
+      IPropertyStore ps;
+      if (d.OpenPropertyStore(0, out ps) < 0 || ps == null) return "";
+      PROPERTYKEY k = new PROPERTYKEY(); k.fmtid = new Guid("a45c254e-df1c-4efd-8020-67d146a850e0"); k.pid = 14;
+      PROPVARIANT v;
+      if (ps.GetValue(ref k, out v) < 0) return "";
+      string s = (v.vt == 31 && v.p != IntPtr.Zero) ? Marshal.PtrToStringUni(v.p) : "";
+      PropVariantClear(ref v);
+      return s;
     }
-    public static float Get() { float v; Marshal.ThrowExceptionForHR(V().GetMasterVolumeLevelScalar(out v)); return v; }
-    public static void Set(float v) { Marshal.ThrowExceptionForHR(V().SetMasterVolumeLevelScalar(v, Guid.Empty)); }
+    // Salidas activas: "id|nombre"
+    public static string[] Devices() {
+      IMMDeviceCollection c; Check(En().EnumAudioEndpoints(0, 1, out c));
+      int n; Check(c.GetCount(out n));
+      List<string> l = new List<string>();
+      for (int i = 0; i < n; i++) {
+        IMMDevice d; if (c.Item(i, out d) < 0 || d == null) continue;
+        string id; if (d.GetId(out id) < 0) continue;
+        l.Add(id + "|" + Name(d));
+      }
+      return l.ToArray();
+    }
+    public static void SetDefault(string id) {
+      IPolicyConfig p = (IPolicyConfig)(new PolicyConfigClient());
+      Check(p.SetDefaultEndpoint(id, 0));   // consola (juegos)
+      Check(p.SetDefaultEndpoint(id, 1));   // multimedia
+    }
+    // Volumen de cada app que suena en la salida predeterminada: "pid|volumen"
+    public static string[] Sessions() {
+      List<string> l = new List<string>();
+      IAudioSessionManager2 m = (IAudioSessionManager2)Act(Def(), typeof(IAudioSessionManager2).GUID);
+      IAudioSessionEnumerator e; Check(m.GetSessionEnumerator(out e));
+      int n; Check(e.GetCount(out n));
+      for (int i = 0; i < n; i++) {
+        IAudioSessionControl2 s; if (e.GetSession(i, out s) < 0 || s == null) continue;
+        int pid; if (s.GetProcessId(out pid) < 0 || pid == 0) continue;
+        ISimpleAudioVolume sv = s as ISimpleAudioVolume; if (sv == null) continue;
+        float v; if (sv.GetMasterVolume(out v) < 0) continue;
+        l.Add(pid.ToString(CultureInfo.InvariantCulture) + "|" + v.ToString(CultureInfo.InvariantCulture));
+      }
+      return l.ToArray();
+    }
+    public static int SetSession(int pid, float vol) {
+      int changed = 0;
+      IAudioSessionManager2 m = (IAudioSessionManager2)Act(Def(), typeof(IAudioSessionManager2).GUID);
+      IAudioSessionEnumerator e; Check(m.GetSessionEnumerator(out e));
+      int n; Check(e.GetCount(out n));
+      for (int i = 0; i < n; i++) {
+        IAudioSessionControl2 s; if (e.GetSession(i, out s) < 0 || s == null) continue;
+        int p; if (s.GetProcessId(out p) < 0 || p != pid) continue;
+        ISimpleAudioVolume sv = s as ISimpleAudioVolume; if (sv == null) continue;
+        Guid g = Guid.Empty; if (sv.SetMasterVolume(Math.Max(0f, Math.Min(1f, vol)), ref g) >= 0) changed++;
+      }
+      return changed;
+    }
   }
 }
 '@
@@ -920,26 +1052,42 @@ $AudioFile   = Join-Path $AppDir 'audio.json'
 $WatcherFile = Join-Path $AppDir 'R6AudioWatcher.ps1'
 $AudioTask   = 'R6PingBooster Audio'
 $EapoDir     = Join-Path $env:ProgramFiles 'EqualizerAPO\config'
+# Apps de voz que nunca se bajan (necesitas oír a tu equipo)
+$VoiceApps   = 'Discord', 'DiscordPTB', 'DiscordCanary', 'TeamSpeak', 'ts3client_win64', 'Mumble', 'RainbowSix', 'RainbowSix_Vulkan', 'RainbowSix_BE'
 
-# Ecualizador de partida para Equalizer APO: baja el retumbe de explosiones y realza el rango de pasos/recargas.
-$EqPreset = @'
-# R6 Ping Booster - perfil "pasos" para Rainbow Six Siege (punto de partida, ajústalo a tu gusto)
-Preamp: -6 dB
-Filter: ON LSC Fc 80 Hz Gain -3 dB
-Filter: ON PK Fc 250 Hz Gain -1.5 dB Q 1.0
-Filter: ON PK Fc 1500 Hz Gain 2 dB Q 1.0
-Filter: ON PK Fc 3500 Hz Gain 4 dB Q 1.2
-Filter: ON PK Fc 6000 Hz Gain 2 dB Q 1.5
-'@
+# Ecualizadores para Equalizer APO. Bajan el retumbe de explosiones y realzan el rango de pasos, recargas y vidrios.
+$EqPresets = [ordered]@{
+    'Pasos (recomendado)' = @('Preamp: -6 dB', 'Filter: ON LSC Fc 80 Hz Gain -3 dB', 'Filter: ON PK Fc 250 Hz Gain -1.5 dB Q 1.0', 'Filter: ON PK Fc 1500 Hz Gain 2 dB Q 1.0', 'Filter: ON PK Fc 3500 Hz Gain 4 dB Q 1.2', 'Filter: ON PK Fc 6000 Hz Gain 2 dB Q 1.5')
+    'Pasos fuerte'        = @('Preamp: -9 dB', 'Filter: ON LSC Fc 80 Hz Gain -5 dB', 'Filter: ON PK Fc 250 Hz Gain -2 dB Q 1.0', 'Filter: ON PK Fc 1500 Hz Gain 3 dB Q 1.0', 'Filter: ON PK Fc 3500 Hz Gain 6 dB Q 1.2', 'Filter: ON PK Fc 6000 Hz Gain 3 dB Q 1.5')
+    'Suave'               = @('Preamp: -3 dB', 'Filter: ON LSC Fc 80 Hz Gain -2 dB', 'Filter: ON PK Fc 3500 Hz Gain 2.5 dB Q 1.2', 'Filter: ON PK Fc 6000 Hz Gain 1 dB Q 1.5')
+}
+function Get-EqText([string]$preset) {
+    if (-not $EqPresets.Contains($preset)) { $preset = 'Pasos (recomendado)' }
+    return ("# R6 Ping Booster - ecualizador '$preset' para Rainbow Six Siege`r`n" + ($EqPresets[$preset] -join "`r`n") + "`r`n")
+}
 
 function Get-AudioCfg {
-    $c = [pscustomobject]@{ GameVolume = 70; UseEQ = $true; Priority = $true; CloseApps = $false }
-    if (Test-Path $AudioFile) { try { $c = Get-Content $AudioFile -Raw | ConvertFrom-Json } catch {} }
-    return $c
+    $d = [ordered]@{ GameVolume = 70; UseEQ = $true; EqPreset = 'Pasos (recomendado)'; Priority = $true; CloseApps = $false; OutputId = ''; OutputName = ''; OthersPct = 30; NoDucking = $true }
+    if (Test-Path $AudioFile) {
+        try { $j = Get-Content $AudioFile -Raw | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $d[$p.Name] = $p.Value } } catch {}
+    }
+    return [pscustomobject]$d
 }
 function Save-AudioCfg($c) { $c | ConvertTo-Json | Set-Content -Path $AudioFile -Encoding UTF8 }
 function Get-SysVolume { try { return [int][math]::Round([R6PBA.Vol]::Get() * 100) } catch { return $null } }
 function Set-SysVolume([int]$v) { try { [R6PBA.Vol]::Set([float]($v / 100.0)); return $true } catch { return $false } }
+function Get-AudioOutputs {
+    $out = @()
+    try {
+        $def = [R6PBA.Vol]::DefaultId()
+        foreach ($s in [R6PBA.Vol]::Devices()) {
+            $id, $name = $s -split '\|', 2
+            $out += [pscustomobject]@{ Id = $id; Name = $name; IsDefault = ($id -eq $def) }
+        }
+    } catch {}
+    return $out
+}
+function Set-AudioOutput([string]$id) { try { [R6PBA.Vol]::SetDefault($id); return $true } catch { return $false } }
 function Test-Eapo { return (Test-Path (Join-Path $EapoDir 'config.txt')) }
 function Get-AudioTaskState {
     $t = Get-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue
@@ -950,42 +1098,80 @@ function Get-Headsets {
     $d = @(Get-PnpDevice -PresentOnly -ErrorAction SilentlyContinue | Where-Object { $_.Class -in 'AudioEndpoint', 'MEDIA' -and $_.FriendlyName -match 'HyperX|Cloud' })
     return @($d | Select-Object -ExpandProperty FriendlyName -Unique)
 }
+# Windows baja el volumen de todo (¡incluido R6!) cuando detecta una llamada en Discord. 3 = "No hacer nada".
+function Set-NoDucking { Set-RegValue 'HKCU:\Software\Microsoft\Multimedia\Audio' 'UserDuckingPreference' 3; Log '  Windows ya no bajará el volumen del juego durante llamadas de Discord.' }
+function Get-DuckingOff { return ((Get-ItemProperty 'HKCU:\Software\Microsoft\Multimedia\Audio' -ErrorAction SilentlyContinue).UserDuckingPreference -eq 3) }
+
+# Probar el ecualizador sin abrir el juego
+function Start-EqTest([string]$preset) {
+    if (-not (Test-Eapo)) { return $false }
+    $bak = Join-Path $EapoDir 'config-antes-prueba.txt'
+    if (-not (Test-Path $bak)) { Copy-Item (Join-Path $EapoDir 'config.txt') $bak -Force }
+    [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), (Get-EqText $preset), [System.Text.Encoding]::ASCII)
+    Set-Content (Join-Path $EapoDir 'config.txt') 'Include: r6-pasos.txt' -Encoding ASCII
+    return $true
+}
+function Stop-EqTest {
+    $bak = Join-Path $EapoDir 'config-antes-prueba.txt'
+    if (Test-Path $bak) { Move-Item $bak (Join-Path $EapoDir 'config.txt') -Force }
+}
 
 $WatcherBody = @'
-# Vigila Rainbow Six Siege: al abrirlo pone tu perfil de audio y al cerrarlo regresa todo como estaba.
+# Vigila Rainbow Six Siege: al abrirlo pone tu modo juego y al cerrarlo regresa todo como estaba.
 $ErrorActionPreference = 'SilentlyContinue'
 $dir = Join-Path $env:LOCALAPPDATA 'R6PingBooster'
 $cfgFile = Join-Path $dir 'audio.json'
 $logFile = Join-Path $dir 'audio.log'
 $eapo = Join-Path $env:ProgramFiles 'EqualizerAPO\config'
 $stateFile = Join-Path $dir 'audio-estado.json'
+$voice = 'Discord','DiscordPTB','DiscordCanary','TeamSpeak','ts3client_win64','Mumble','RainbowSix','RainbowSix_Vulkan','RainbowSix_BE'
 function L($m) { Add-Content $logFile ("[{0}] {1}" -f (Get-Date -Format 'yyyy-MM-dd HH:mm:ss'), $m) }
 Add-Type -TypeDefinition $VolCs
 function Restore-Normal {
     if (Test-Path $stateFile) {
         $st = Get-Content $stateFile -Raw | ConvertFrom-Json
-        if ($null -ne $st.Volume) { [R6PBA.Vol]::Set([float]$st.Volume) }
+        if ($st.DefaultId) { try { [R6PBA.Vol]::SetDefault($st.DefaultId) } catch {} }
+        if ($null -ne $st.Volume) { try { [R6PBA.Vol]::Set([float]$st.Volume) } catch {} }
+        foreach ($s in @($st.Sessions)) { try { [void][R6PBA.Vol]::SetSession([int]$s.Pid, [float]$s.Vol) } catch {} }
         Remove-Item $stateFile -Force
     }
     $bak = Join-Path $eapo 'config-antes-r6.txt'
     if (Test-Path $bak) { Move-Item $bak (Join-Path $eapo 'config.txt') -Force }
 }
 # Si la PC se apagó a mitad de partida, primero deja todo normal
-if (-not (Get-Process -Name 'RainbowSix','RainbowSix_Vulkan','RainbowSix_BE')) { Restore-Normal }
+if (-not (Get-Process -Name 'RainbowSix','RainbowSix_Vulkan')) { Restore-Normal }
 $inGame = [bool](Test-Path $stateFile)
-L 'Vigilante de audio iniciado.'
+$prioAt = $null
+L 'Vigilante del modo juego iniciado.'
 while ($true) {
-    $running = [bool](Get-Process -Name 'RainbowSix','RainbowSix_Vulkan','RainbowSix_BE')
+    $running = [bool](Get-Process -Name 'RainbowSix','RainbowSix_Vulkan')
     if ($running -and -not $inGame) {
         $inGame = $true
         $cfg = Get-Content $cfgFile -Raw | ConvertFrom-Json
-        @{ Volume = [R6PBA.Vol]::Get() } | ConvertTo-Json | Set-Content $stateFile
-        [R6PBA.Vol]::Set([float]($cfg.GameVolume / 100.0))
+        $st = @{ Volume = $null; DefaultId = $null; Sessions = @() }
+        try { $st.DefaultId = [R6PBA.Vol]::DefaultId() } catch {}
+        if ($cfg.OutputId -and $cfg.OutputId -ne $st.DefaultId) {
+            try { [R6PBA.Vol]::SetDefault($cfg.OutputId); L "Salida cambiada a: $($cfg.OutputName)" } catch { L 'No se pudo cambiar la salida de audio.'; $st.DefaultId = $null }
+        } else { $st.DefaultId = $null }
+        try { $st.Volume = [R6PBA.Vol]::Get(); [R6PBA.Vol]::Set([float]($cfg.GameVolume / 100.0)) } catch {}
+        if ($cfg.OthersPct -gt 0 -and $cfg.OthersPct -lt 100) {
+            try {
+                foreach ($s in [R6PBA.Vol]::Sessions()) {
+                    $sp, $sv = $s -split '\|'
+                    $pr = Get-Process -Id ([int]$sp)
+                    if (-not $pr -or $voice -contains $pr.ProcessName) { continue }
+                    $st.Sessions += @{ Pid = [int]$sp; Vol = [double]$sv }
+                    [void][R6PBA.Vol]::SetSession([int]$sp, [float]([double]$sv * $cfg.OthersPct / 100.0))
+                }
+                if ($st.Sessions.Count -gt 0) { L "Otras apps bajadas al $($cfg.OthersPct)% ($($st.Sessions.Count))." }
+            } catch {}
+        }
+        $st | ConvertTo-Json -Depth 4 | Set-Content $stateFile
         if ($cfg.UseEQ -and (Test-Path (Join-Path $eapo 'config.txt')) -and (Test-Path (Join-Path $eapo 'r6-pasos.txt'))) {
             Copy-Item (Join-Path $eapo 'config.txt') (Join-Path $eapo 'config-antes-r6.txt') -Force
             Set-Content (Join-Path $eapo 'config.txt') 'Include: r6-pasos.txt' -Encoding ASCII
         }
-        L "R6 abierto: volumen $($cfg.GameVolume)%, ecualizador de pasos: $($cfg.UseEQ)."
+        L "R6 abierto: volumen $($cfg.GameVolume)%, ecualizador: $(if ($cfg.UseEQ) { $cfg.EqPreset } else { 'no' })."
         if ($cfg.CloseApps) {
             $bg = Get-Process -Name 'OneDrive','Dropbox','GoogleDriveFS','MEGAsync','iCloudDrive','qbittorrent','uTorrent','BitTorrent','Deluge','transmission-qt','IDMan'
             if ($bg) { $bg | Stop-Process -Force; L ("Apps cerradas: " + (($bg.ProcessName | Select-Object -Unique) -join ', ')) }
@@ -995,7 +1181,7 @@ while ($true) {
     } elseif (-not $running -and $inGame) {
         $inGame = $false
         Restore-Normal
-        L 'R6 cerrado: audio regresado a la normalidad.'
+        L 'R6 cerrado: audio y apps regresados a la normalidad.'
     }
     if ($inGame -and $prioAt -and (Get-Date) -ge $prioAt) {
         $prioAt = $null
@@ -1011,16 +1197,19 @@ function Enable-AudioAuto {
     $c = Get-AudioCfg; Save-AudioCfg $c
     $text = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n" + $WatcherBody
     [IO.File]::WriteAllText($WatcherFile, $text, (New-Object System.Text.UTF8Encoding($true)))
-    if (Test-Eapo) { [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), $EqPreset, [System.Text.Encoding]::ASCII) }
+    if (Test-Eapo) { [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), (Get-EqText $c.EqPreset), [System.Text.Encoding]::ASCII) }
+    if ($c.NoDucking) { Set-NoDucking }
     $user = "$env:USERDOMAIN\$env:USERNAME"
     $action    = New-ScheduledTaskAction -Execute 'powershell.exe' -Argument "-NoProfile -ExecutionPolicy Bypass -WindowStyle Hidden -File `"$WatcherFile`""
     $trigger   = New-ScheduledTaskTrigger -AtLogOn -User $user
     $principal = New-ScheduledTaskPrincipal -UserId $user -LogonType Interactive -RunLevel Highest
     $settings  = New-ScheduledTaskSettingsSet -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero) -MultipleInstances IgnoreNew
+    # Reinicia el vigilante para que use la configuración nueva
+    if (Get-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue) { Stop-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue }
     Register-ScheduledTask -TaskName $AudioTask -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop | Out-Null
     Start-ScheduledTask -TaskName $AudioTask
     $script:AudioOn = $true
-    Log "  Modo juego automático activado (volumen en partida $($c.GameVolume)%)."
+    Log "  Modo juego automático activado (volumen $($c.GameVolume)%, otras apps $($c.OthersPct)%, ecualizador '$($c.EqPreset)')."
 }
 function Disable-AudioAuto {
     if (Get-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue) {
@@ -1031,7 +1220,12 @@ function Disable-AudioAuto {
     if (Test-Path $bak) { Move-Item $bak (Join-Path $EapoDir 'config.txt') -Force }
     $st = Join-Path $AppDir 'audio-estado.json'
     if (Test-Path $st) {
-        try { $v = (Get-Content $st -Raw | ConvertFrom-Json).Volume; if ($null -ne $v) { [R6PBA.Vol]::Set([float]$v) } } catch {}
+        try {
+            $j = Get-Content $st -Raw | ConvertFrom-Json
+            if ($j.DefaultId) { [void](Set-AudioOutput $j.DefaultId) }
+            if ($null -ne $j.Volume) { [R6PBA.Vol]::Set([float]$j.Volume) }
+            foreach ($s in @($j.Sessions)) { try { [void][R6PBA.Vol]::SetSession([int]$s.Pid, [float]$s.Vol) } catch {} }
+        } catch {}
         Remove-Item $st -Force
     }
     $script:AudioOn = $false
@@ -1108,7 +1302,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.6.0'
+$AppVersion = '1.7.0'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -1957,102 +2151,192 @@ $lbPros.SelectedIndex = 0
 $tpAud = New-Page '7. Audio/Auto'
 $tabs.TabPages.Add($tpAud)
 
-# ---- Izquierda: perfil automático ----
-$tpAud.Controls.Add((New-Lbl 'TUS AUDÍFONOS' 14 10 300 20 $FontBold $Accent))
-$lblHs = New-Lbl '' 14 32 445 54 $FontSm $Text
+# ---- Izquierda: salida + modo juego ----
+$tpAud.Controls.Add((New-Lbl 'SALIDA DE AUDIO PARA R6' 14 8 300 20 $FontBold $Accent))
+$cbOut = New-Object System.Windows.Forms.ComboBox
+$cbOut.DropDownStyle = 'DropDownList'
+$cbOut.Location = New-Object System.Drawing.Point(14, 30); $cbOut.Size = New-Object System.Drawing.Size(300, 24)
+$cbOut.BackColor = $Panel2; $cbOut.ForeColor = $Text; $cbOut.FlatStyle = 'Flat'
+$tpAud.Controls.Add($cbOut)
+$btnOutNow = New-Btn 'Usarla ya' 322 28 137 28
+$tpAud.Controls.Add($btnOutNow)
+$lblHs = New-Lbl '' 14 60 445 34 $FontSm $Text
 $tpAud.Controls.Add($lblHs)
 
-$tpAud.Controls.Add((New-Lbl 'MODO JUEGO AUTOMÁTICO (al abrir R6 se activa, al cerrarlo se quita)' 14 92 445 20 $FontBold $Accent))
-$tpAud.Controls.Add((New-Lbl 'Volumen de Windows mientras juegas:' 14 118 250 20 $Font $Text))
-$lblVol = New-Lbl '70%' 404 118 55 20 $FontBold $Accent
+$tpAud.Controls.Add((New-Lbl 'MODO JUEGO AUTOMÁTICO (al abrir R6 se activa, al cerrarlo se quita)' 14 98 445 20 $FontBold $Accent))
+$tpAud.Controls.Add((New-Lbl 'Volumen de Windows en partida:' 14 122 210 20 $Font $Text))
+$lblVol = New-Lbl '70%' 226 122 45 20 $FontBold $Accent
 $tpAud.Controls.Add($lblVol)
 $tbVol = New-Object System.Windows.Forms.TrackBar
 $tbVol.Minimum = 5; $tbVol.Maximum = 100; $tbVol.TickFrequency = 10; $tbVol.Value = 70
-$tbVol.Location = New-Object System.Drawing.Point(10, 140); $tbVol.Size = New-Object System.Drawing.Size(300, 40)
+$tbVol.Location = New-Object System.Drawing.Point(10, 142); $tbVol.Size = New-Object System.Drawing.Size(300, 40)
 $tbVol.BackColor = $Panel
 $tpAud.Controls.Add($tbVol)
-$btnVolNow = New-Btn 'Usar mi volumen actual' 318 140 141 30
+$btnVolNow = New-Btn 'Usar mi volumen actual' 318 142 141 28
 $tpAud.Controls.Add($btnVolNow)
 
-$chkEq = New-Object System.Windows.Forms.CheckBox
-$chkEq.Text = 'Ecualizador para pasos (Equalizer APO)'; $chkEq.Checked = $true
-$chkEq.ForeColor = $Text; $chkEq.Font = $Font
-$chkEq.Location = New-Object System.Drawing.Point(14, 186); $chkEq.Size = New-Object System.Drawing.Size(300, 22)
-$tpAud.Controls.Add($chkEq)
-$btnEapo = New-Btn 'Descargar Equalizer APO' 318 182 141 30
-$tpAud.Controls.Add($btnEapo)
-$lblEq = New-Lbl '' 14 210 445 30 $FontSm $Muted
-$tpAud.Controls.Add($lblEq)
-$chkAutoPrio = New-Object System.Windows.Forms.CheckBox
-$chkAutoPrio.Text = 'Subir la prioridad de R6 al abrirlo'; $chkAutoPrio.Checked = $true
-$chkAutoPrio.ForeColor = $Text; $chkAutoPrio.Font = $Font
-$chkAutoPrio.Location = New-Object System.Drawing.Point(14, 240); $chkAutoPrio.Size = New-Object System.Drawing.Size(440, 22)
-$chkAutoKill = New-Object System.Windows.Forms.CheckBox
-$chkAutoKill.Text = 'Cerrar apps de descargas/nube (OneDrive, torrents...) al abrir R6'; $chkAutoKill.Checked = $false
-$chkAutoKill.ForeColor = $Text; $chkAutoKill.Font = $Font
-$chkAutoKill.Location = New-Object System.Drawing.Point(14, 262); $chkAutoKill.Size = New-Object System.Drawing.Size(440, 22)
-$tpAud.Controls.AddRange(@($chkAutoPrio, $chkAutoKill))
+$tpAud.Controls.Add((New-Lbl 'Bajar música/navegador durante la partida al:' 14 184 300 20 $Font $Text))
+$numOthers = New-Object System.Windows.Forms.NumericUpDown
+$numOthers.Minimum = 0; $numOthers.Maximum = 100; $numOthers.Increment = 10; $numOthers.Value = 30
+$numOthers.Location = New-Object System.Drawing.Point(318, 182); $numOthers.Size = New-Object System.Drawing.Size(60, 24)
+$numOthers.BackColor = $Panel2; $numOthers.ForeColor = $Text
+$tpAud.Controls.Add($numOthers)
+$tpAud.Controls.Add((New-Lbl '% (100 = no tocar; Discord nunca se baja)' 382 180 80 30 $FontSm $Muted))
 
-$btnAudOn  = New-Btn 'ACTIVAR AUTOMÁTICO' 14 290 220 40 -Primary
-$btnAudOff = New-Btn 'Desactivar' 242 290 120 40
+function New-AudChk($caption, $y, $checked) {
+    $c = New-Object System.Windows.Forms.CheckBox
+    $c.Text = $caption; $c.Checked = $checked; $c.ForeColor = $Text; $c.Font = $Font
+    $c.Location = New-Object System.Drawing.Point(14, $y); $c.Size = New-Object System.Drawing.Size(300, 22)
+    return $c
+}
+$chkEq = New-AudChk 'Ecualizador para pasos:' 212 $true
+$cbEq = New-Object System.Windows.Forms.ComboBox
+$cbEq.DropDownStyle = 'DropDownList'
+$cbEq.Location = New-Object System.Drawing.Point(190, 212); $cbEq.Size = New-Object System.Drawing.Size(150, 24)
+$cbEq.BackColor = $Panel2; $cbEq.ForeColor = $Text; $cbEq.FlatStyle = 'Flat'
+foreach ($k in $EqPresets.Keys) { [void]$cbEq.Items.Add($k) }
+$cbEq.SelectedIndex = 0
+$btnEqTest = New-Btn 'Probar' 346 210 113 26
+$chkNoDuck = New-AudChk 'Que Windows NO baje el juego en llamadas' 238 $true
+$chkNoDuck.Size = New-Object System.Drawing.Size(445, 22)
+$chkAutoPrio = New-AudChk 'Subir la prioridad de R6 al abrirlo' 260 $true
+$chkAutoKill = New-AudChk 'Cerrar apps de descargas/nube al abrir R6' 282 $false
+$chkAutoKill.Size = New-Object System.Drawing.Size(445, 22)
+$tpAud.Controls.AddRange(@($chkEq, $cbEq, $btnEqTest, $chkNoDuck, $chkAutoPrio, $chkAutoKill))
+
+$btnAudOn  = New-Btn 'ACTIVAR AUTOMÁTICO' 14 310 220 40 -Primary
+$btnAudOff = New-Btn 'Desactivar' 242 310 120 40
 $tpAud.Controls.AddRange(@($btnAudOn, $btnAudOff))
-$lblAudState = New-Lbl '' 14 336 445 62 $FontSm $Text
+$lblAudState = New-Lbl '' 14 354 445 46 $FontSm $Text
 $tpAud.Controls.Add($lblAudState)
 
 # ---- Derecha: ajustes del juego y de Windows ----
-$tpAud.Controls.Add((New-Lbl 'EN EL JUEGO (una sola vez, R6 los guarda)' 480 10 440 20 $FontBold $Accent))
+$tpAud.Controls.Add((New-Lbl 'EN EL JUEGO (una sola vez, R6 los guarda)' 480 8 440 20 $FontBold $Accent))
 $gameTips = @"
-•  Rango dinámico: BAJO (si ves "Modo noche", ese). Comprime:
-   los pasos suben y los disparos/explosiones bajan.
-•  Volumen de música: 0  ·  Efectos: 100  ·  General: 80-100
-   (el volumen real lo controla la app con Windows).
-•  Chat de voz: pulsar para hablar, volumen a tu gusto.
+•  Rango dinámico: BAJO (si ves "Modo noche", ese).
+   Comprime el sonido: pasos más fuertes, disparos más suaves.
+•  Música: 0  ·  Efectos: 100  ·  General: 80-100
+   (el volumen real lo pone la app con Windows).
+•  Chat de voz: pulsar para hablar.
 
 EN WINDOWS (una sola vez)
-•  Sonido espacial: DESACTIVADO (Configuración > Sistema > Sonido
-   > tus audífonos > Sonido espacial). R6 ya hace su propio
-   sonido 3D; encima de él, Windows Sonic o el 7.1 virtual
-   lo deforman y es más difícil saber de dónde viene.
+•  Sonido espacial: DESACTIVADO. R6 ya hace su sonido 3D;
+   Windows Sonic o el 7.1 virtual encima lo deforman.
 •  Si tus HyperX tienen control USB con botón 7.1: déjalo
    APAGADO (sin luz) para jugar R6.
+•  Mejoras de audio de Windows / "Ecualización de sonoridad":
+   apagadas si usas el ecualizador de la app (no los dos).
+
+CÓMO PROBAR EL ECUALIZADOR
+   Abre un video de R6 con pasos, pulsa "Probar" y compara.
+   Pulsa otra vez para quitarlo. Si suena raro, usa "Suave".
 "@
 $tipsAud = New-Object System.Windows.Forms.TextBox
 $tipsAud.Multiline = $true; $tipsAud.ReadOnly = $true; $tipsAud.BorderStyle = 'None'
-$tipsAud.Location = New-Object System.Drawing.Point(480, 34); $tipsAud.Size = New-Object System.Drawing.Size(445, 330)
+$tipsAud.Location = New-Object System.Drawing.Point(480, 30); $tipsAud.Size = New-Object System.Drawing.Size(445, 270)
 $tipsAud.BackColor = $Panel; $tipsAud.ForeColor = $Text; $tipsAud.Font = New-Object System.Drawing.Font('Consolas', 9)
 $tipsAud.Text = $gameTips -replace "(?<!\r)\n", "`r`n"
 $tpAud.Controls.Add($tipsAud)
-$btnSoundSet = New-Btn 'Abrir configuración de sonido' 480 366 240 32
-$tpAud.Controls.Add($btnSoundSet)
+$lblEq = New-Lbl '' 480 304 445 44 $FontSm $Muted
+$tpAud.Controls.Add($lblEq)
+$btnEapo = New-Btn 'Descargar Equalizer APO' 480 352 210 32
+$btnSoundSet = New-Btn 'Configuración de sonido' 698 352 210 32
+$tpAud.Controls.AddRange(@($btnEapo, $btnSoundSet))
+
+$script:Outputs = @()
+$script:EqTesting = $false
+
+function Update-OutputList {
+    $cbOut.Items.Clear()
+    $script:Outputs = @(Get-AudioOutputs)
+    $c = Get-AudioCfg
+    $sel = -1
+    for ($i = 0; $i -lt $script:Outputs.Count; $i++) {
+        $o = $script:Outputs[$i]
+        $label = $o.Name; if ($o.IsDefault) { $label += '  (actual)' }
+        [void]$cbOut.Items.Add($label)
+        if ($c.OutputId -and $o.Id -eq $c.OutputId) { $sel = $i }
+    }
+    if ($sel -lt 0) { for ($i = 0; $i -lt $script:Outputs.Count; $i++) { if ($script:Outputs[$i].Name -match 'HyperX|Cloud|Headset|Aud[ií]fono|Auricular') { $sel = $i; break } } }
+    if ($sel -lt 0) { for ($i = 0; $i -lt $script:Outputs.Count; $i++) { if ($script:Outputs[$i].IsDefault) { $sel = $i } } }
+    if ($sel -ge 0) { $cbOut.SelectedIndex = $sel }
+    if ($script:Outputs.Count -eq 0) { [void]$cbOut.Items.Add('(no encontré salidas de audio)'); $cbOut.SelectedIndex = 0 }
+}
+function Get-SelectedOutput { $i = $cbOut.SelectedIndex; if ($i -ge 0 -and $i -lt $script:Outputs.Count) { return $script:Outputs[$i] }; return $null }
 
 function Update-AudioView {
+    $o = Get-SelectedOutput
+    $def = @($script:Outputs | Where-Object { $_.IsDefault }) | Select-Object -First 1
     $hs = @(Get-Headsets)
-    if ($hs.Count -gt 0) { $lblHs.Text = "Detectado: $($hs -join ', ').`nSi aparece como dispositivo USB, el 7.1 virtual está en el control del cable: apágalo para R6." ; $lblHs.ForeColor = $Good }
-    else { $lblHs.Text = "No veo unos HyperX por USB: si van por cable de 3.5 mm está bien, no hay 7.1 que apagar. Asegúrate de que sean tu salida predeterminada en Windows."; $lblHs.ForeColor = $Text }
-    if (Test-Eapo) { $lblEq.Text = 'Equalizer APO instalado. En partida usa un ecualizador que baja el retumbe y realza el rango de pasos; al salir regresa tu ecualizador normal.'; $lblEq.ForeColor = $Good }
-    else { $lblEq.Text = 'Para el ecualizador instala Equalizer APO (gratis) y en su instalador marca tus audífonos. Sin él, el perfil solo cambia el volumen.'; $lblEq.ForeColor = $Warn }
+    if ($o -and $def -and $o.Id -ne $def.Id) {
+        $lblHs.ForeColor = $Warn
+        $lblHs.Text = "Ahora suena por '$($def.Name)'. Al abrir R6 la app cambiará a '$($o.Name)' (mejor: pulsa 'Usarla ya' para dejarla siempre)."
+    } elseif ($hs.Count -gt 0) {
+        $lblHs.ForeColor = $Good
+        $lblHs.Text = "Tus HyperX están conectados por USB. Recuerda: botón 7.1 del control APAGADO para R6."
+    } else {
+        $lblHs.ForeColor = $Text
+        $lblHs.Text = "Elige tus audífonos. Si van por cable de 3.5 mm aparecen como la tarjeta de sonido (Realtek u otra)."
+    }
+    if (Test-Eapo) { $lblEq.Text = "Equalizer APO instalado ✔  Al abrir R6 se activa el ecualizador '$($cbEq.Text)'; al cerrarlo vuelve el tuyo."; $lblEq.ForeColor = $Good }
+    else { $lblEq.Text = 'Para el ecualizador instala Equalizer APO (gratis) y en su instalador marca tus audífonos. Sin él, el modo juego cambia volumen, salida y apps.'; $lblEq.ForeColor = $Warn }
+    $btnEqTest.Enabled = (Test-Eapo)
+    if ($script:EqTesting) { $btnEqTest.Text = 'Quitar prueba' } else { $btnEqTest.Text = 'Probar' }
     $st = Get-AudioTaskState
     if ($st -eq 'off') { $lblAudState.Text = 'Estado: desactivado.'; $lblAudState.ForeColor = $Muted }
-    else { $lblAudState.Text = "Estado: ACTIVO ($st). Arranca solo al iniciar sesión en Windows. Cuando abras R6 pondrá tu volumen de partida$(if ($chkEq.Checked -and (Test-Eapo)) { ' y el ecualizador de pasos' }); al cerrarlo regresa todo como estaba. Registro: audio.log"; $lblAudState.ForeColor = $Good }
+    else { $lblAudState.Text = "Estado: ACTIVO. Arranca solo al iniciar Windows; al abrir R6 aplica todo y al cerrarlo lo regresa. Registro: audio.log"; $lblAudState.ForeColor = $Good }
 }
+function Get-AudioCfgFromUi {
+    $o = Get-SelectedOutput
+    return [pscustomobject]@{
+        GameVolume = $tbVol.Value; UseEQ = [bool]$chkEq.Checked; EqPreset = [string]$cbEq.Text
+        Priority = [bool]$chkAutoPrio.Checked; CloseApps = [bool]$chkAutoKill.Checked
+        OutputId = $(if ($o) { $o.Id } else { '' }); OutputName = $(if ($o) { $o.Name } else { '' })
+        OthersPct = [int]$numOthers.Value; NoDucking = [bool]$chkNoDuck.Checked
+    }
+}
+
 $tbVol.Add_ValueChanged({ $lblVol.Text = "$($tbVol.Value)%" })
+$cbOut.Add_SelectedIndexChanged({ Update-AudioView })
+$cbEq.Add_SelectedIndexChanged({ if ($script:EqTesting) { [void](Start-EqTest $cbEq.Text) }; Update-AudioView })
 $btnVolNow.Add_Click({ $v = Get-SysVolume; if ($null -ne $v) { $tbVol.Value = [math]::Max(5, $v) } else { Show-Msg 'No pude leer el volumen de Windows.' } })
+$btnOutNow.Add_Click({
+    $o = Get-SelectedOutput
+    if (-not $o) { return }
+    if (Set-AudioOutput $o.Id) { Log "  Salida de audio predeterminada: $($o.Name)"; Update-OutputList; Update-AudioView }
+    else { Show-Msg "No pude cambiar la salida. Hazlo en Configuración > Sistema > Sonido > Salida." 'Warning' }
+})
+$btnEqTest.Add_Click({
+    if ($script:EqTesting) { Stop-EqTest; $script:EqTesting = $false; Log '  Prueba del ecualizador quitada.' }
+    elseif (Start-EqTest $cbEq.Text) { $script:EqTesting = $true; Log "  Probando ecualizador '$($cbEq.Text)' (pulsa 'Quitar prueba' para volver)." }
+    Update-AudioView
+})
 $btnEapo.Add_Click({ Start-Process 'https://sourceforge.net/projects/equalizerapo/' })
 $btnSoundSet.Add_Click({ Start-Process 'ms-settings:sound' })
 $btnAudOn.Add_Click({
-    $c = [pscustomobject]@{ GameVolume = $tbVol.Value; UseEQ = [bool]$chkEq.Checked; Priority = [bool]$chkAutoPrio.Checked; CloseApps = [bool]$chkAutoKill.Checked }
+    if ($script:EqTesting) { Stop-EqTest; $script:EqTesting = $false }
+    $c = Get-AudioCfgFromUi
     Save-AudioCfg $c
-    try { Enable-AudioAuto; Update-AudioView; Show-Msg "Perfil de audio activado.`n`nAl abrir R6: volumen $($c.GameVolume)%$(if ($c.UseEQ -and (Test-Eapo)) { ' + ecualizador de pasos' }).`nAl cerrarlo: todo regresa como estaba.`n`nSe activa solo cada vez que inicias sesión en Windows." }
-    catch { Log "  Error activando audio: $($_.Exception.Message)"; Show-Msg "No se pudo activar: $($_.Exception.Message)" 'Error' }
+    try {
+        Enable-AudioAuto; Update-AudioView
+        $extra = @()
+        if ($c.OutputName) { $extra += "salida: $($c.OutputName)" }
+        if ($c.UseEQ -and (Test-Eapo)) { $extra += "ecualizador '$($c.EqPreset)'" }
+        if ($c.OthersPct -lt 100) { $extra += "otras apps al $($c.OthersPct)%" }
+        Show-Msg ("Modo juego automático activado.`n`nAl abrir R6: volumen $($c.GameVolume)%, " + ($extra -join ', ') + ".`nAl cerrarlo: todo regresa como estaba.`n`nSe activa solo cada vez que inicias Windows.")
+    } catch { Log "  Error activando el modo juego: $($_.Exception.Message)"; Show-Msg "No se pudo activar: $($_.Exception.Message)" 'Error' }
 })
 $btnAudOff.Add_Click({ Disable-AudioAuto; Update-AudioView })
 $tpAud.Add_Enter({
     $c = Get-AudioCfg
     $tbVol.Value = [math]::Min(100, [math]::Max(5, [int]$c.GameVolume)); $chkEq.Checked = [bool]$c.UseEQ
-    if ($null -ne $c.Priority) { $chkAutoPrio.Checked = [bool]$c.Priority }
-    if ($null -ne $c.CloseApps) { $chkAutoKill.Checked = [bool]$c.CloseApps }
+    $chkAutoPrio.Checked = [bool]$c.Priority; $chkAutoKill.Checked = [bool]$c.CloseApps
+    $chkNoDuck.Checked = [bool]$c.NoDucking; $numOthers.Value = [math]::Min(100, [math]::Max(0, [int]$c.OthersPct))
+    $ix = $cbEq.Items.IndexOf([string]$c.EqPreset); if ($ix -ge 0) { $cbEq.SelectedIndex = $ix }
+    Update-OutputList
     Update-AudioView
 })
+$form.Add_FormClosing({ if ($script:EqTesting) { Stop-EqTest } })
 
 $btnPlay.Add_Click({
     if (Get-Process -Name 'RainbowSix', 'RainbowSix_Vulkan' -ErrorAction SilentlyContinue) { Show-Msg 'Rainbow Six Siege ya está abierto.'; return }
@@ -2064,6 +2348,11 @@ $btnPlay.Add_Click({
     if ($procs.Count -gt 0) {
         $names = ($procs | Select-Object -ExpandProperty ProcessName -Unique) -join ', '
         if (Ask "Antes de jugar, ¿cerrar estas apps que usan tu internet?`n`n$names") { $procs | Stop-Process -Force -ErrorAction SilentlyContinue; Log "  Apps cerradas: $names" }
+    }
+    $ac = Get-AudioCfg
+    if ($ac.OutputId) {
+        $cur = $null; try { $cur = [R6PBA.Vol]::DefaultId() } catch {}
+        if ($cur -and $cur -ne $ac.OutputId -and (Set-AudioOutput $ac.OutputId)) { Log "  Salida de audio: $($ac.OutputName)" }
     }
     Log "  Abriendo R6 con $($l.Name)..."
     Start-Process $l.Uri
@@ -2105,7 +2394,9 @@ if ($TestMode) {
         'Resolución'        = { Update-ResList }
         'Mouse'             = { $script:Mice = @(Get-MyMice); Update-MouseView }
         'Aprendido'         = { Update-LearnedList }
+        'Salidas de audio'  = { Update-OutputList }
         'Audio'             = { Update-AudioView }
+        'Config. de audio'  = { [void](Get-AudioCfgFromUi); [void](Get-AudioCfg); [void](Get-DuckingOff) }
         'Pros'              = { foreach ($i in 0..($lbPros.Items.Count - 1)) { $lbPros.SelectedIndex = $i } }
         'Lanzador'          = { [void](Get-R6Launcher) }
         'Volumen'           = { [void](Get-SysVolume) }
