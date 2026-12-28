@@ -142,9 +142,25 @@ Copia la configuración publicada de **Spoit, Shaiiko, Beaulo, Pengu y Bullet1**
 
 **Adaptar a tu DPI:** si tu mouse tiene otro DPI que el del pro, la app calcula la sensibilidad que se **siente igual** (misma distancia de mouse por giro). Usa la fórmula `sensibilidad × multiplicador × DPI` y elige un multiplicador fino para que el slider tenga precisión. Ejemplo: Spoit juega 60 con 0.001 a 1600 DPI; con un mouse a 800 DPI la app pone 60 con 0.002.
 
-**Lo que hay que hacer a mano** (la app te lo indica): el DPI y los Hz en el software de tu mouse, la relación de aspecto, el brillo y el render scaling en el menú del juego, y la resolución estirada en el panel de NVIDIA/AMD. Ningún jugador publica sus teclas, así que no se copian controles.
+**Resolución estirada:** si marcas la casilla, la app busca en tu monitor una resolución con la relación de aspecto del pro (por ejemplo 1440x1080 para 4:3) y la pone en el juego en pantalla completa. Ver la pestaña 6.
+
+**Lo que queda a mano** (la app te lo indica): el DPI y los Hz en el software de tu mouse, y la relación de aspecto, el brillo y el render scaling si todavía no se los enseñaste a la app (pestaña 6). Ningún jugador publica sus teclas, así que no se copian controles.
 
 Antes del primer cambio se guarda tu archivo como `GameSettings.ini.mi-config`, y el botón **"Volver a MI config del juego"** lo restaura.
+
+### 6. Mouse y pantalla
+
+**Tu mouse.** La app identifica la marca de tu mouse por su ID de fabricante (Logitech, Razer, SteelSeries, Corsair, ASUS, HyperX, ZOWIE) o por su nombre (Lamzu, Pulsar, Finalmouse, Glorious…). Te muestra el DPI y los Hz del pro elegido, y el botón **"Abrir el software de mi mouse"** abre G HUB, Synapse, GG o iCUE si los tienes instalados (si no, busca la descarga). El DPI y los Hz se guardan dentro del mouse con un protocolo distinto en cada marca, así que la app no los cambia directamente.
+
+**Resolución estirada.** La app le pregunta a Windows (`EnumDisplaySettings`) qué resoluciones acepta tu monitor y lista las que son 4:3, 5:4, 3:2 y 16:10, con su frecuencia más alta. **"Usar en el juego"** escribe `ResolutionWidth`, `ResolutionHeight`, `RefreshRate` y pantalla completa en `GameSettings.ini`. Si tu monitor no tiene la que necesitas, te dice exactamente cuál crear en el panel de NVIDIA o AMD. Una sola vez tienes que poner el escalado en "Pantalla completa" en ese panel para que se vea estirado y no con barras negras.
+
+**Aprender de mi juego.** Ubisoft no documenta cómo guarda la relación de aspecto, el brillo y el render scaling. Para no adivinar:
+
+1. Eliges la opción (por ejemplo "Relación de aspecto 4:3" o "Brillo" con el valor que pondrás) y pulsas **"1. Empezar"**. La app toma una foto de tu `GameSettings.ini`.
+2. Abres R6, cambias solo esa opción, cierras el juego y pulsas **"2. Ya lo cambié"**.
+3. La app compara el archivo antes y después, encuentra qué clave cambió y lo guarda en `%LOCALAPPDATA%\R6PingBooster\aprendido.json`. Para opciones numéricas guarda también la escala (por ejemplo, brillo 60 en el juego = `0.600000` en el archivo).
+
+Desde ese momento, al copiar la config de un pro, la relación de aspecto, el brillo y el render scaling se ponen solos.
 
 ---
 

@@ -580,7 +580,7 @@ function Set-IniKeys([string]$ini, $changes) {
     return [pscustomobject]@{ Applied = $applied; Skipped = $skipped }
 }
 
-function Get-ProChanges($pro, [int]$myDpi, [bool]$adapt, [bool]$doSens, [bool]$doFov, [bool]$doGfx, [bool]$doDisplay) {
+function Get-ProChanges($pro, [int]$myDpi, [bool]$adapt, [bool]$doSens, [bool]$doFov, [bool]$doGfx, [bool]$doDisplay, [bool]$doRes = $false) {
     $ch = New-Object System.Collections.ArrayList
     function Add-Ch($sec, $key, $val, $label) { [void]$ch.Add([pscustomobject]@{ Section=$sec; Key=$key; Value=$val; Label=$label }) }
     if ($doSens) {
@@ -605,6 +605,20 @@ function Get-ProChanges($pro, [int]$myDpi, [bool]$adapt, [bool]$doSens, [bool]$d
         Add-Ch 'DISPLAY_SETTINGS' 'VSync' 0 'VSync desactivado'
         Add-Ch 'DISPLAY_SETTINGS' 'UseLetterbox' 0 'Letterbox desactivado'
         if ($null -ne $pro.Reflex) { Add-Ch '*' 'NVReflex' $pro.Reflex ("NVIDIA Reflex = " + @('Off','On','On + Boost')[$pro.Reflex]) }
+        $asp = $script:Learned["aspect|$($pro.Aspect)"]
+        if ($asp) { foreach ($c in $asp.Changes) { Add-Ch $c.Section $c.Key $c.Value "Relación de aspecto $($pro.Aspect) (aprendida)" } }
+        if ($pro.Brightness) { $lv = Get-LearnedValue 'brightness' $pro.Brightness; if ($lv) { Add-Ch $lv.Section $lv.Key $lv.Value "Brillo = $($pro.Brightness) (aprendido)" } }
+        if ($pro.RenderScaling) { $lv = Get-LearnedValue 'render' $pro.RenderScaling; if ($lv) { Add-Ch $lv.Section $lv.Key $lv.Value "Render scaling = $($pro.RenderScaling) (aprendido)" } }
+    }
+    if ($doRes -and $pro.Aspect -ne '16:9') {
+        $m = Get-StretchMode $pro.Aspect
+        if ($m) {
+            Add-Ch 'DISPLAY_SETTINGS' 'ResolutionWidth' $m.W "Resolución estirada $($m.W)x$($m.H)"
+            Add-Ch 'DISPLAY_SETTINGS' 'ResolutionHeight' $m.H "Alto $($m.H)"
+            Add-Ch 'DISPLAY_SETTINGS' 'RefreshRate' (Format-Inv '{0:F6}' ([double]$m.Hz)) "Frecuencia $($m.Hz) Hz"
+            Add-Ch 'DISPLAY_SETTINGS' 'WindowMode' 0 'Pantalla completa'
+            if (-not $script:Learned["aspect|$($pro.Aspect)"]) { Add-Ch 'DISPLAY_SETTINGS' 'AspectRatio' 1 'Relación de aspecto = la de la resolución' }
+        }
     }
     if ($doGfx -and $pro.Gfx.Count -gt 0) {
         Add-Ch 'QUALITY' 'OverallQualityLevelName' 'Custom' 'Calidad general = Personalizada'
@@ -643,9 +657,13 @@ function Get-ProText($pro, [int]$myDpi, [bool]$adapt) {
     if ($pro.Gfx.Count -eq 0) { $t += "  No publicados (solo se copian mouse y FOV).$nl" }
     foreach ($k in $pro.Gfx.Keys) { $t += ("  {0,-34} {1}" -f $GfxNames[$k], $pro.Gfx[$k]) + $nl }
     $t += "$($nl)HAZLO A MANO$nl"
-    $t += "  · En el software de tu mouse: $($pro.DPI) DPI y $($pro.Hz) Hz (o deja tu DPI y activa 'Adaptar').$nl"
-    $t += "  · En el juego: relación de aspecto $($pro.Aspect), brillo y render scaling.$nl"
-    if ($pro.Aspect -ne '16:9') { $t += "    Para jugar 'estirado' ($($pro.Aspect)) crea una resolución personalizada en el panel de NVIDIA/AMD.$nl" }
+    $t += "  · DPI y Hz: en el software de tu mouse (la pestaña 6 lo abre).$nl"
+    $pend = @()
+    if (-not $script:Learned["aspect|$($pro.Aspect)"]) { $pend += "relación de aspecto $($pro.Aspect)" }
+    if ($pro.Brightness -and -not $script:Learned['brightness']) { $pend += 'brillo' }
+    if ($pro.RenderScaling -and -not $script:Learned['render']) { $pend += 'render scaling' }
+    if ($pend.Count -gt 0) { $t += "  · En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la pestaña 6 y se pondrán solos).$nl" }
+    if ($pro.Aspect -ne '16:9' -and -not (Get-StretchMode $pro.Aspect)) { $t += "  · Estirado: tu monitor no tiene $($pro.Aspect); crea $(Get-SuggestedStretch $pro.Aspect) en el panel de NVIDIA/AMD (pestaña 6).$nl" }
     $t += "  · Teclas: $($pro.Name) no publica sus controles; los de R6 se cambian dentro del juego.$nl"
     return $t
 }
@@ -667,6 +685,187 @@ function Set-WindowsMouse6 {
         [void][R6PB.Spi]::SystemParametersInfoPtr(0x0071, 0, [IntPtr]10, 3)           # velocidad 6/11
     } catch {}
     Log '  Mouse de Windows: 6/11 y sin aceleración (Mejorar precisión del puntero = apagado).'
+}
+
+# ==========================================================
+#  MOUSE, RESOLUCIÓN ESTIRADA Y "APRENDER DE MI JUEGO"
+# ==========================================================
+
+# ---- Detección del mouse ----
+$MouseBrands = @(
+    @{ Vid='046D'; Name='Logitech';    Soft='Logitech G HUB';  Paths=@("$env:ProgramFiles\LGHUB\lghub.exe") },
+    @{ Vid='1532'; Name='Razer';       Soft='Razer Synapse';   Paths=@("$env:ProgramFiles\Razer\RazerAppEngine\RazerAppEngine.exe", "${env:ProgramFiles(x86)}\Razer\Synapse3\WPFUI\Framework\Razer Synapse 3 Host\Razer Synapse 3.exe") },
+    @{ Vid='1038'; Name='SteelSeries'; Soft='SteelSeries GG';  Paths=@("$env:ProgramFiles\SteelSeries\GG\SteelSeriesGG.exe") },
+    @{ Vid='1B1C'; Name='Corsair';     Soft='Corsair iCUE';    Paths=@("$env:ProgramFiles\Corsair\Corsair iCUE5 Software\iCUE.exe", "$env:ProgramFiles\Corsair\CORSAIR iCUE 4 Software\iCUE.exe") },
+    @{ Vid='0B05'; Name='ASUS ROG';    Soft='Armoury Crate';   Paths=@() },
+    @{ Vid='0951'; Name='HyperX';      Soft='HyperX NGENUITY'; Paths=@() },
+    @{ Vid='03F0'; Name='HyperX (HP)'; Soft='HyperX NGENUITY'; Paths=@() },
+    @{ Vid='1AF3'; Name='ZOWIE';       Soft='';                Paths=@() }
+)
+$MouseNameBrands = @(
+    @{ Match='Lamzu';     Name='Lamzu';      Soft='Lamzu web driver' },
+    @{ Match='Pulsar';    Name='Pulsar';     Soft='Pulsar Fusion web driver' },
+    @{ Match='Finalmouse';Name='Finalmouse'; Soft='Finalmouse Xpanel' },
+    @{ Match='Endgame';   Name='Endgame Gear'; Soft='Endgame Gear software' },
+    @{ Match='Glorious';  Name='Glorious';   Soft='Glorious CORE' },
+    @{ Match='Vaxee';     Name='VAXEE';      Soft='VAXEE software' },
+    @{ Match='Ninjutso';  Name='Ninjutso';   Soft='Ninjutso web driver' }
+)
+
+function Get-MyMice {
+    $found = @{}
+    $devs = @(Get-PnpDevice -Class Mouse -PresentOnly -ErrorAction SilentlyContinue) + @(Get-PnpDevice -Class HIDClass -PresentOnly -ErrorAction SilentlyContinue)
+    foreach ($d in $devs) {
+        $text = "$($d.FriendlyName) $($d.Manufacturer)"
+        $vid = $null
+        if ($d.InstanceId -match 'VID[_&](?:0002)?([0-9A-Fa-f]{4})') { $vid = $Matches[1].ToUpper() }
+        $brand = $null
+        foreach ($b in $MouseNameBrands) { if ($text -match $b.Match) { $brand = @{ Name=$b.Name; Soft=$b.Soft; Paths=@(); Vid=$vid } } }
+        if (-not $brand -and $vid -and $d.Class -eq 'Mouse') {
+            foreach ($b in $MouseBrands) { if ($b.Vid -eq $vid) { $brand = $b } }
+            if (-not $brand) { $brand = @{ Name="Marca no reconocida (VID $vid)"; Soft=''; Paths=@(); Vid=$vid } }
+        }
+        if ($brand -and -not $found.ContainsKey($brand.Name)) { $found[$brand.Name] = $brand }
+    }
+    return @($found.Values)
+}
+
+function Open-MouseSoftware($brand) {
+    foreach ($p in $brand.Paths) { if (Test-Path $p) { Start-Process $p; Log "  Abriendo $($brand.Soft)"; return } }
+    $q = "$($brand.Name) mouse software DPI polling rate"
+    if ($brand.Soft) { $q = "$($brand.Soft) descargar" }
+    Start-Process ('https://www.google.com/search?q=' + [uri]::EscapeDataString($q))
+    Log "  $($brand.Soft) no está instalado; abrí la búsqueda para descargarlo."
+}
+
+# ---- Resoluciones del monitor ----
+if (-not ('R6PB.Disp' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System; using System.Runtime.InteropServices; using System.Collections.Generic;
+namespace R6PB {
+  public class Disp {
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Ansi)]
+    public struct DEVMODE {
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmDeviceName;
+      public short dmSpecVersion; public short dmDriverVersion; public short dmSize; public short dmDriverExtra; public int dmFields;
+      public int dmPositionX; public int dmPositionY; public int dmDisplayOrientation; public int dmDisplayFixedOutput;
+      public short dmColor; public short dmDuplex; public short dmYResolution; public short dmTTOption; public short dmCollate;
+      [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 32)] public string dmFormName;
+      public short dmLogPixels; public int dmBitsPerPel; public int dmPelsWidth; public int dmPelsHeight;
+      public int dmDisplayFlags; public int dmDisplayFrequency;
+      public int dmICMMethod; public int dmICMIntent; public int dmMediaType; public int dmDitherType;
+      public int dmReserved1; public int dmReserved2; public int dmPanningWidth; public int dmPanningHeight;
+    }
+    [DllImport("user32.dll", CharSet = CharSet.Ansi)]
+    public static extern bool EnumDisplaySettings(string dev, int mode, ref DEVMODE dm);
+    public static List<int[]> Modes() {
+      var l = new List<int[]>(); var dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+      for (int i = 0; EnumDisplaySettings(null, i, ref dm); i++) l.Add(new int[] { dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency, dm.dmBitsPerPel });
+      return l;
+    }
+    public static int[] Current() {
+      var dm = new DEVMODE(); dm.dmSize = (short)Marshal.SizeOf(typeof(DEVMODE));
+      EnumDisplaySettings(null, -1, ref dm);
+      return new int[] { dm.dmPelsWidth, dm.dmPelsHeight, dm.dmDisplayFrequency };
+    }
+  }
+}
+'@ -ErrorAction SilentlyContinue
+}
+$AspectRatios = [ordered]@{ '4:3' = 4/3; '5:4' = 5/4; '3:2' = 3/2; '16:10' = 16/10 }
+
+function Get-NativeMode {
+    try { $c = [R6PB.Disp]::Current(); return [pscustomobject]@{ W=$c[0]; H=$c[1]; Hz=$c[2] } } catch { return $null }
+}
+# Resoluciones del monitor con esa relación de aspecto (mayor Hz de cada una), de la más alta a la más baja
+function Get-AspectModes([string]$aspect) {
+    $ratio = $AspectRatios[$aspect]
+    if (-not $ratio) { return @() }
+    $nat = Get-NativeMode
+    $res = @{}
+    try {
+        foreach ($m in [R6PB.Disp]::Modes()) {
+            if ($m[3] -lt 32 -or $m[1] -le 0) { continue }
+            if ([math]::Abs(($m[0] / $m[1]) - $ratio) -gt 0.01) { continue }
+            if ($nat -and $m[1] -gt $nat.H) { continue }
+            $k = "$($m[0])x$($m[1])"
+            if (-not $res.ContainsKey($k) -or $res[$k].Hz -lt $m[2]) { $res[$k] = [pscustomobject]@{ Aspect=$aspect; W=$m[0]; H=$m[1]; Hz=$m[2] } }
+        }
+    } catch {}
+    return @($res.Values | Sort-Object H -Descending)
+}
+function Get-StretchMode([string]$aspect) { return (Get-AspectModes $aspect | Select-Object -First 1) }
+function Get-SuggestedStretch([string]$aspect) {
+    $nat = Get-NativeMode; $ratio = $AspectRatios[$aspect]
+    if (-not $nat -or -not $ratio) { return $null }
+    return "$([int][math]::Round($nat.H * $ratio))x$($nat.H)"
+}
+
+# ---- Aprender de mi juego ----
+$LearnFile = Join-Path $AppDir 'aprendido.json'
+$script:Learned = @{}
+if (Test-Path $LearnFile) {
+    try { $raw = Get-Content $LearnFile -Raw | ConvertFrom-Json; foreach ($p in $raw.PSObject.Properties) { $script:Learned[$p.Name] = $p.Value } } catch {}
+}
+function Save-Learned { $script:Learned | ConvertTo-Json -Depth 6 | Set-Content -Path $LearnFile -Encoding UTF8 }
+
+$LearnItems = @(
+    @{ Id='aspect|4:3';   Label='Relación de aspecto 4:3';   Kind='enum'; Option='Relación de aspecto'; Target='4:3';  Hint='Aspect' },
+    @{ Id='aspect|3:2';   Label='Relación de aspecto 3:2';   Kind='enum'; Option='Relación de aspecto'; Target='3:2';  Hint='Aspect' },
+    @{ Id='aspect|16:10'; Label='Relación de aspecto 16:10'; Kind='enum'; Option='Relación de aspecto'; Target='16:10'; Hint='Aspect' },
+    @{ Id='aspect|5:4';   Label='Relación de aspecto 5:4';   Kind='enum'; Option='Relación de aspecto'; Target='5:4';  Hint='Aspect' },
+    @{ Id='brightness';   Label='Brillo';                    Kind='num';  Option='Brillo';              Hint='Bright|Gamma' },
+    @{ Id='render';       Label='Render scaling';            Kind='num';  Option='Render scaling (escalado de renderizado)'; Hint='Render|Scal' }
+)
+
+function Get-IniMap([string]$ini) {
+    $map = @{}; $sec = ''
+    foreach ($l in [IO.File]::ReadAllLines($ini)) {
+        if ($l -match '^\s*\[([^\]]+)\]') { $sec = $Matches[1].Trim(); continue }
+        if ($l -match '^\s*;') { continue }
+        if ($l -match '^\s*([^=;\s]+)\s*=(.*)$') { $map["$sec|$($Matches[1])"] = $Matches[2].Trim() }
+    }
+    return $map
+}
+# Compara dos fotos del archivo y guarda qué clave cambió. Devuelve texto con el resultado.
+function Complete-Learn($item, $before, $after, [double]$gameValue) {
+    $diff = @()
+    foreach ($k in $after.Keys) {
+        $sec = ($k -split '\|')[0]
+        if ($sec -match 'HARDWARE_INFO|READ_ONLY') { continue }
+        if ($k -match 'InitialWindowPosition') { continue }
+        if (-not $before.ContainsKey($k) -or $before[$k] -ne $after[$k]) {
+            $diff += [pscustomobject]@{ Section=$sec; Key=($k -split '\|', 2)[1]; Value=$after[$k] }
+        }
+    }
+    if ($diff.Count -eq 0) { return @{ Ok=$false; Msg="No cambió nada en el archivo.`n`nSi esa opción ya tenía ese valor, ponla en otro, cierra el juego, y vuelve a empezar." } }
+    $cand = @($diff | Where-Object { $_.Key -match $item.Hint })
+    if ($cand.Count -eq 0 -and $diff.Count -eq 1) { $cand = $diff }
+    if ($cand.Count -eq 0) {
+        $list = ($diff | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', '
+        return @{ Ok=$false; Msg="Cambiaron varias cosas y no sé cuál es '$($item.Option)': $list`n`nVuelve a intentarlo cambiando SOLO esa opción." }
+    }
+    if ($item.Kind -eq 'enum') {
+        $script:Learned[$item.Id] = [pscustomobject]@{ Changes = @($cand | ForEach-Object { [pscustomobject]@{ Section=$_.Section; Key=$_.Key; Value=$_.Value } }) }
+        Save-Learned
+        return @{ Ok=$true; Msg="Aprendido: $($item.Label) = " + (($cand | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ') }
+    }
+    $c = $cand[0]
+    $v = 0.0
+    if (-not [double]::TryParse($c.Value, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$v)) {
+        return @{ Ok=$false; Msg="La clave $($c.Key) cambió a '$($c.Value)', que no es un número. No se guardó." }
+    }
+    $script:Learned[$item.Id] = [pscustomobject]@{ Section=$c.Section; Key=$c.Key; Factor=($v / $gameValue); Decimals=($c.Value -match '\.') }
+    Save-Learned
+    return @{ Ok=$true; Msg="Aprendido: $($item.Label) se guarda en $($c.Key) (en el juego $gameValue = $($c.Value) en el archivo)." }
+}
+function Get-LearnedValue($id, [double]$gameValue) {
+    $l = $script:Learned[$id]
+    if (-not $l) { return $null }
+    $v = $gameValue * [double]$l.Factor
+    $txt = [string]([int][math]::Round($v))
+    if ($l.Decimals) { $txt = Format-Inv '{0:F6}' $v }
+    return [pscustomobject]@{ Section=$l.Section; Key=$l.Key; Value=$txt }
 }
 
 # ==========================================================
@@ -713,7 +912,7 @@ $tabs.Location = New-Object System.Drawing.Point(12, 72)
 $tabs.Size = New-Object System.Drawing.Size(950, 450)
 $tabs.DrawMode = 'OwnerDrawFixed'
 $tabs.SizeMode = 'Fixed'
-$tabs.ItemSize = New-Object System.Drawing.Size(185, 34)
+$tabs.ItemSize = New-Object System.Drawing.Size(155, 34)
 $tabs.Add_DrawItem({
     param($s, $e)
     $sel = ($e.Index -eq $s.SelectedIndex)
@@ -1211,12 +1410,13 @@ $chkFov   = New-Chk 'Campo de visión (FOV)' 100 $true
 $chkGfx   = New-Chk 'Gráficos' 124 $true
 $chkDisp  = New-Chk 'Pantalla completa, sin VSync, Reflex' 148 $true
 $chkWin   = New-Chk 'Mouse de Windows 6/11 sin aceleración' 172 $true
-$tpPro.Controls.AddRange(@($chkAdapt, $chkSens, $chkFov, $chkGfx, $chkDisp, $chkWin))
+$chkRes   = New-Chk 'Resolución estirada del pro' 196 $true
+$tpPro.Controls.AddRange(@($chkAdapt, $chkSens, $chkFov, $chkGfx, $chkDisp, $chkWin, $chkRes))
 
-$btnApplyPro   = New-Btn 'APLICAR CONFIG' 655 206 275 44 -Primary
-$btnRestorePro = New-Btn 'Volver a MI config del juego' 655 258 275 36
+$btnApplyPro   = New-Btn 'APLICAR CONFIG' 655 226 275 44 -Primary
+$btnRestorePro = New-Btn 'Volver a MI config del juego' 655 276 275 34
 $tpPro.Controls.AddRange(@($btnApplyPro, $btnRestorePro))
-$tpPro.Controls.Add((New-Lbl 'Antes del primer cambio se guarda tu config como GameSettings.ini.mi-config. Cierra el juego antes de aplicar y revisa los gráficos en el menú al entrar.' 655 302 275 96 $FontSm $Muted))
+$tpPro.Controls.Add((New-Lbl 'Antes del primer cambio se guarda tu config como GameSettings.ini.mi-config. Cierra el juego antes de aplicar y revisa los gráficos en el menú al entrar.' 655 316 275 82 $FontSm $Muted))
 
 function Get-MyDpi { $d = 0; [void][int]::TryParse($txtDpi.Text.Trim(), [ref]$d); return $d }
 function Update-ProView {
@@ -1225,6 +1425,7 @@ function Update-ProView {
     $pro = $Pros[$i]
     $txtPro.Text = Get-ProText $pro (Get-MyDpi) $chkAdapt.Checked
     $btnApplyPro.Text = "APLICAR CONFIG DE $($pro.Name.ToUpper())"
+    if (Get-Command Update-MouseView -ErrorAction SilentlyContinue) { Update-MouseView }
 }
 $lbPros.Add_SelectedIndexChanged({ Update-ProView })
 $txtDpi.Add_TextChanged({ Update-ProView })
@@ -1250,7 +1451,7 @@ $btnApplyPro.Add_Click({
     Set-Busy $true
     Log "=== Aplicando config de $($pro.Name) ==="
     try {
-        $ch = Get-ProChanges $pro $myDpi $chkAdapt.Checked $chkSens.Checked $chkFov.Checked $chkGfx.Checked $chkDisp.Checked
+        $ch = Get-ProChanges $pro $myDpi $chkAdapt.Checked $chkSens.Checked $chkFov.Checked $chkGfx.Checked $chkDisp.Checked $chkRes.Checked
         $r = Set-IniKeys $ini $ch
         foreach ($c in $r.Applied) { Log "  ✔ $($c.Label)" }
         foreach ($c in $r.Skipped) { Log "  – No existe '$($c.Key)' en tu archivo (hazlo en el juego): $($c.Label)" }
@@ -1259,8 +1460,18 @@ $btnApplyPro.Add_Click({
         $msg = "Listo: $($r.Applied.Count) ajustes de $($pro.Name) aplicados."
         if ($r.Skipped.Count -gt 0) { $msg += "`n$($r.Skipped.Count) ajustes no existen en tu versión del juego (están en el registro de abajo)." }
         $msg += "`n`nFalta hacer a mano:`n• DPI y Hz en el software de tu mouse"
-        if ($chkAdapt.Checked) { $msg += " (deja tus $myDpi DPI)" } else { $msg += " ($($pro.DPI) DPI, $($pro.Hz) Hz)" }
-        $msg += "`n• Relación de aspecto $($pro.Aspect), brillo y render scaling en el juego`n`nAl entrar al juego revisa el menú de gráficos por si alguno quedó en un nivel distinto."
+        if ($chkAdapt.Checked) { $msg += " (deja tus $myDpi DPI, pon $($pro.Hz) Hz)" } else { $msg += " ($($pro.DPI) DPI, $($pro.Hz) Hz)" }
+        $msg += " - la pestaña 6 lo abre"
+        $pend = @()
+        if (-not $script:Learned["aspect|$($pro.Aspect)"]) { $pend += "relación de aspecto $($pro.Aspect)" }
+        if ($pro.Brightness -and -not $script:Learned['brightness']) { $pend += "brillo $($pro.Brightness)" }
+        if ($pro.RenderScaling -and -not $script:Learned['render']) { $pend += "render scaling $($pro.RenderScaling)" }
+        if ($pend.Count -gt 0) { $msg += "`n• En el juego: " + ($pend -join ', ') + " (o enséñaselos a la app en la pestaña 6)" }
+        if ($chkRes.Checked -and $pro.Aspect -ne '16:9') {
+            if (Get-StretchMode $pro.Aspect) { $msg += "`n• Una sola vez: escalado 'Pantalla completa' en el panel de NVIDIA/AMD para verlo estirado" }
+            else { $msg += "`n• Tu monitor no tiene $($pro.Aspect): crea $(Get-SuggestedStretch $pro.Aspect) en el panel de NVIDIA/AMD" }
+        }
+        $msg += "`n`nAl entrar al juego revisa el menú de gráficos por si alguno quedó en un nivel distinto."
         Set-Busy $false
         Show-Msg $msg
     } catch {
@@ -1281,6 +1492,185 @@ $btnRestorePro.Add_Click({
     Log '  GameSettings.ini restaurado a tu configuración original.'
     Load-Regions
     Show-Msg "Tu configuración del juego fue restaurada.`n(El mouse de Windows se revierte con 'Restaurar todo como estaba' en la pestaña 2.)"
+})
+
+# ==========================================================
+#  PESTAÑA 6: MOUSE Y PANTALLA
+# ==========================================================
+$tpMp = New-Page '6. Mouse y pantalla'
+$tabs.TabPages.Add($tpMp)
+
+# ---- Columna izquierda: mouse + resolución estirada ----
+$tpMp.Controls.Add((New-Lbl 'TU MOUSE' 14 10 300 20 $FontBold $Accent))
+$lblMice = New-Lbl 'Buscando...' 14 32 440 20 $Font $Text
+$tpMp.Controls.Add($lblMice)
+$lblMouseTarget = New-Lbl '' 14 54 440 40 $FontSm $Muted
+$tpMp.Controls.Add($lblMouseTarget)
+$btnMouseSoft = New-Btn 'Abrir el software de mi mouse' 14 96 250 34 -Primary
+$tpMp.Controls.Add($btnMouseSoft)
+$tpMp.Controls.Add((New-Lbl 'El DPI y los Hz se guardan dentro del mouse y cada marca usa su propio sistema: solo su software los puede cambiar.' 272 96 190 44 $FontSm $Muted))
+
+$tpMp.Controls.Add((New-Lbl 'RESOLUCIÓN ESTIRADA' 14 150 300 20 $FontBold $Accent))
+$lblNative = New-Lbl '' 14 172 440 20 $FontSm $Muted
+$tpMp.Controls.Add($lblNative)
+$lvRes = New-Object System.Windows.Forms.ListView
+$lvRes.View = 'Details'; $lvRes.FullRowSelect = $true; $lvRes.MultiSelect = $false; $lvRes.HideSelection = $false
+$lvRes.Location = New-Object System.Drawing.Point(14, 194); $lvRes.Size = New-Object System.Drawing.Size(270, 120)
+$lvRes.BackColor = $Bg; $lvRes.ForeColor = $Text; $lvRes.BorderStyle = 'None'
+[void]$lvRes.Columns.Add('Aspecto', 70); [void]$lvRes.Columns.Add('Resolución', 110); [void]$lvRes.Columns.Add('Hz', 60)
+$tpMp.Controls.Add($lvRes)
+$btnUseRes = New-Btn 'Usar en el juego' 294 194 160 34 -Primary
+$tpMp.Controls.Add($btnUseRes)
+$tpMp.Controls.Add((New-Lbl 'Solo aparecen las que tu monitor y tarjeta aceptan.' 294 232 160 40 $FontSm $Muted))
+$lblResHelp = New-Lbl '' 14 318 445 82 $FontSm $Text
+$tpMp.Controls.Add($lblResHelp)
+
+# ---- Columna derecha: aprender ----
+$tpMp.Controls.Add((New-Lbl 'APRENDER DE MI JUEGO' 480 10 300 20 $FontBold $Accent))
+$tpMp.Controls.Add((New-Lbl 'Ubisoft no publica cómo guarda estas opciones. Cambias una vez la opción en el juego y la app aprende qué número escribe; luego la pone sola al copiar configs de pros.' 480 32 440 48 $FontSm $Muted))
+$tpMp.Controls.Add((New-Lbl 'Opción:' 480 88 60 22 $FontBold $Muted))
+$cbLearn = New-Object System.Windows.Forms.ComboBox
+$cbLearn.DropDownStyle = 'DropDownList'
+$cbLearn.Location = New-Object System.Drawing.Point(545, 85); $cbLearn.Size = New-Object System.Drawing.Size(230, 24)
+$cbLearn.BackColor = $Panel2; $cbLearn.ForeColor = $Text; $cbLearn.FlatStyle = 'Flat'
+foreach ($it in $LearnItems) { [void]$cbLearn.Items.Add($it.Label) }
+$cbLearn.SelectedIndex = 0
+$tpMp.Controls.Add($cbLearn)
+$lblLearnVal = New-Lbl 'Valor:' 785 88 45 22 $FontBold $Muted
+$numLearn = New-Object System.Windows.Forms.NumericUpDown
+$numLearn.Minimum = 1; $numLearn.Maximum = 200; $numLearn.Value = 50
+$numLearn.Location = New-Object System.Drawing.Point(832, 85); $numLearn.Size = New-Object System.Drawing.Size(70, 24)
+$numLearn.BackColor = $Panel2; $numLearn.ForeColor = $Text
+$tpMp.Controls.AddRange(@($lblLearnVal, $numLearn))
+
+$btnLearnStart = New-Btn '1. Empezar' 480 120 140 36 -Primary
+$btnLearnDone  = New-Btn '2. Ya lo cambié' 628 120 150 36
+$btnLearnClear = New-Btn 'Borrar lo aprendido' 786 120 135 36
+$btnLearnDone.Enabled = $false
+$tpMp.Controls.AddRange(@($btnLearnStart, $btnLearnDone, $btnLearnClear))
+$lblLearnStatus = New-Lbl 'Elige una opción y pulsa "1. Empezar".' 480 164 440 70 $Font $Text
+$tpMp.Controls.Add($lblLearnStatus)
+$tpMp.Controls.Add((New-Lbl 'Ya aprendido:' 480 240 200 20 $FontBold $Muted))
+$lbLearned = New-Object System.Windows.Forms.ListBox
+$lbLearned.Location = New-Object System.Drawing.Point(480, 262); $lbLearned.Size = New-Object System.Drawing.Size(440, 130)
+$lbLearned.BackColor = $Bg; $lbLearned.ForeColor = $Good; $lbLearned.BorderStyle = 'None'
+$tpMp.Controls.Add($lbLearned)
+
+$script:Mice = @()
+$script:LearnBefore = $null
+
+function Get-SelectedPro { $i = $lbPros.SelectedIndex; if ($i -lt 0) { $i = 0 }; return $Pros[$i] }
+function Update-MouseView {
+    $pro = Get-SelectedPro
+    if ($script:Mice.Count -gt 0) { $lblMice.Text = 'Detectado: ' + (($script:Mice | ForEach-Object { $_.Name }) -join ', ') }
+    else { $lblMice.Text = 'No pude identificar la marca de tu mouse.' }
+    $lblMouseTarget.Text = "Para copiar a $($pro.Name): $($pro.DPI) DPI y $($pro.Hz) Hz. Si dejas tu DPI, usa 'Adaptar' en la pestaña 5 y solo cambia los Hz (1000 Hz o más)."
+    $sug = Get-SuggestedStretch $pro.Aspect
+    $m = Get-StretchMode $pro.Aspect
+    if ($pro.Aspect -eq '16:9') { $lblResHelp.Text = "$($pro.Name) juega en 16:9: no necesitas resolución estirada." }
+    elseif ($m) {
+        $lblResHelp.Text = "$($pro.Name) juega en $($pro.Aspect): se usará $($m.W)x$($m.H) a $($m.Hz) Hz.`nPaso único a mano: en el panel de NVIDIA (Ajustar tamaño y posición del escritorio > 'Pantalla completa', escalado en GPU) o AMD (Escalado de GPU activado + 'Pantalla completa') para que se vea estirado y no con barras negras."
+    } else {
+        $lblResHelp.Text = "Tu monitor no ofrece $($pro.Aspect). Créala en el panel: NVIDIA > Cambiar resolución > Personalizar > $sug, o AMD > Pantalla > Resoluciones personalizadas > $sug. Después vuelve aquí y pulsa 'Actualizar' (abre esta pestaña de nuevo)."
+    }
+}
+function Update-ResList {
+    $lvRes.Items.Clear()
+    $nat = Get-NativeMode
+    if ($nat) { $lblNative.Text = "Tu pantalla ahora: $($nat.W)x$($nat.H) a $($nat.Hz) Hz" }
+    foreach ($a in $AspectRatios.Keys) {
+        foreach ($m in (Get-AspectModes $a | Select-Object -First 3)) {
+            $it = New-Object System.Windows.Forms.ListViewItem($a)
+            [void]$it.SubItems.Add("$($m.W)x$($m.H)"); [void]$it.SubItems.Add("$($m.Hz)")
+            $it.Tag = $m
+            [void]$lvRes.Items.Add($it)
+        }
+    }
+    if ($lvRes.Items.Count -eq 0) {
+        $it = New-Object System.Windows.Forms.ListViewItem('—'); [void]$it.SubItems.Add('Ninguna'); [void]$lvRes.Items.Add($it)
+    }
+}
+function Update-LearnedList {
+    $lbLearned.Items.Clear()
+    foreach ($it in $LearnItems) {
+        $l = $script:Learned[$it.Id]
+        if (-not $l) { continue }
+        if ($it.Kind -eq 'enum') { [void]$lbLearned.Items.Add("✔ $($it.Label)  ->  " + (($l.Changes | ForEach-Object { "$($_.Key)=$($_.Value)" }) -join ', ')) }
+        else { [void]$lbLearned.Items.Add("✔ $($it.Label)  ->  $($l.Key) (x" + (Format-Inv '{0:0.####}' ([double]$l.Factor)) + ")") }
+    }
+    if ($lbLearned.Items.Count -eq 0) { [void]$lbLearned.Items.Add('(nada todavía)') }
+}
+$cbLearn.Add_SelectedIndexChanged({
+    $num = ($LearnItems[$cbLearn.SelectedIndex].Kind -eq 'num')
+    $numLearn.Visible = $num; $lblLearnVal.Visible = $num
+})
+$numLearn.Visible = $false; $lblLearnVal.Visible = $false
+
+$tpMp.Add_Enter({
+    if ($script:Mice.Count -eq 0) { $script:Mice = @(Get-MyMice) }
+    Update-ResList; Update-MouseView; Update-LearnedList
+})
+
+$btnMouseSoft.Add_Click({
+    if ($script:Mice.Count -eq 0) { $script:Mice = @(Get-MyMice) }
+    $known = @($script:Mice | Where-Object { $_.Soft })
+    if ($known.Count -eq 0) {
+        if ($script:Mice | Where-Object { $_.Name -eq 'ZOWIE' }) { Show-Msg 'Los mouse ZOWIE no usan software: cambia el DPI con el botón de abajo del mouse y los Hz con el botón/selector de la base.'; return }
+        Show-Msg "No reconocí la marca de tu mouse. Busca en internet '<marca y modelo de tu mouse> software' para cambiar DPI y Hz."; return
+    }
+    foreach ($b in $known) { Open-MouseSoftware $b }
+})
+
+$btnUseRes.Add_Click({
+    if ($lvRes.SelectedItems.Count -eq 0 -or -not $lvRes.SelectedItems[0].Tag) { Show-Msg 'Elige una resolución de la lista.'; return }
+    $p = $cbProfile.SelectedIndex
+    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini (pestaña 3 > Buscar).'; return }
+    if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego primero.' 'Warning'; return }
+    $m = $lvRes.SelectedItems[0].Tag
+    $ini = $script:IniList[$p]; $mine = "$ini.mi-config"
+    if (-not (Test-Path $mine)) { Copy-Item $ini $mine }
+    $ch = @(
+        [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='ResolutionWidth';  Value=$m.W; Label="Resolución $($m.W)x$($m.H)" },
+        [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='ResolutionHeight'; Value=$m.H; Label='' },
+        [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='RefreshRate'; Value=(Format-Inv '{0:F6}' ([double]$m.Hz)); Label="$($m.Hz) Hz" },
+        [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='WindowMode'; Value=0; Label='Pantalla completa' }
+    )
+    $asp = $script:Learned["aspect|$($m.Aspect)"]
+    if ($asp) { foreach ($c in $asp.Changes) { $ch += [pscustomobject]@{ Section=$c.Section; Key=$c.Key; Value=$c.Value; Label="Aspecto $($m.Aspect) (aprendido)" } } }
+    else { $ch += [pscustomobject]@{ Section='DISPLAY_SETTINGS'; Key='AspectRatio'; Value=1; Label='Relación de aspecto = la de la resolución' } }
+    $r = Set-IniKeys $ini $ch
+    Log "  Resolución del juego: $($m.W)x$($m.H) a $($m.Hz) Hz ($($r.Applied.Count) claves cambiadas)."
+    foreach ($c in $r.Skipped) { Log "  – No existe '$($c.Key)' en tu archivo." }
+    Show-Msg "Listo: R6 abrirá en $($m.W)x$($m.H) a $($m.Hz) Hz en pantalla completa.`n`nPara que se vea estirado (sin barras negras), pon el escalado en 'Pantalla completa' en el panel de NVIDIA o AMD (una sola vez)."
+})
+
+$btnLearnStart.Add_Click({
+    $p = $cbProfile.SelectedIndex
+    if ($p -lt 0) { Show-Msg 'No se encontró tu GameSettings.ini (pestaña 3 > Buscar).'; return }
+    if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego primero; vuelve a pulsar "1. Empezar" con el juego cerrado.' 'Warning'; return }
+    $item = $LearnItems[$cbLearn.SelectedIndex]
+    $script:LearnBefore = Get-IniMap $script:IniList[$p]
+    $script:LearnItem = $item; $script:LearnValue = [double]$numLearn.Value
+    $btnLearnDone.Enabled = $true
+    if ($item.Kind -eq 'enum') { $what = "'$($item.Option)' a $($item.Target)" } else { $what = "'$($item.Option)' a $($numLearn.Value)" }
+    $lblLearnStatus.ForeColor = $Warn
+    $lblLearnStatus.Text = "Ahora: abre R6, ve a Opciones y cambia SOLO $what. Guarda/aplica, cierra el juego por completo y pulsa '2. Ya lo cambié'."
+    Log "  Aprendiendo: $($item.Label). Esperando a que cambies $what en el juego."
+})
+$btnLearnDone.Add_Click({
+    if (-not $script:LearnBefore) { return }
+    if (Get-Process -Name 'RainbowSix*' -ErrorAction SilentlyContinue) { Show-Msg 'Cierra el juego por completo (el juego guarda el archivo al salir) y vuelve a pulsar.' 'Warning'; return }
+    $after = Get-IniMap $script:IniList[$cbProfile.SelectedIndex]
+    $r = Complete-Learn $script:LearnItem $script:LearnBefore $after $script:LearnValue
+    $script:LearnBefore = $null; $btnLearnDone.Enabled = $false
+    if ($r.Ok) { $lblLearnStatus.ForeColor = $Good } else { $lblLearnStatus.ForeColor = $Bad }
+    $lblLearnStatus.Text = $r.Msg
+    Log "  $($r.Msg)"
+    Update-LearnedList
+})
+$btnLearnClear.Add_Click({
+    if (-not (Ask '¿Borrar todo lo que la app aprendió de tu juego?')) { return }
+    $script:Learned = @{}; Save-Learned; Update-LearnedList
 })
 
 $lbPros.SelectedIndex = 0

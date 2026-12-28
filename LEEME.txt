@@ -11,6 +11,8 @@ CÓMO USARLO
    Si empeora, usa "Volver a automático (default)".
 6. (Opcional) Pestaña 5: elige un pro (Spoit, Shaiiko, Beaulo, Pengu o Bullet1), escribe el DPI de tu
    mouse y pulsa "APLICAR CONFIG". Para volver a lo tuyo: "Volver a MI config del juego".
+   Pestaña 6: abre el software de tu mouse, elige la resolución estirada y enseña a la app
+   tu relación de aspecto, brillo y render scaling ("Aprender de mi juego").
 7. Reinicia la PC.
 
 Si Windows muestra "Windows protegió su PC", haz clic en "Más información" > "Ejecutar de todas formas"
