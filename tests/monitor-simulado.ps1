@@ -50,7 +50,7 @@ namespace R6PBM {
 '@
 foreach ($a in $ast.EndBlock.Statements | Where-Object { $_ -is [System.Management.Automation.Language.AssignmentStatementAst] -and $_.Left.Extent.Text -eq '$MonProfileFns' }) { . ([scriptblock]::Create($a.Extent.Text)) }
 . ([scriptblock]::Create($MonProfileFns))
-foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'New-MonProfile', 'Get-MonSnapshot', 'Restore-MonSnapshot', 'Get-Monitors', 'Get-RefreshInfo', 'Set-MonOne', 'Compare-MonSnapshot' }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
+foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $args[0].Name -in 'New-MonProfile', 'Get-MonSnapshot', 'Restore-MonSnapshot', 'Get-Monitors', 'Get-RefreshInfo', 'Set-MonOne', 'Compare-MonSnapshot', 'ConvertTo-MonProfileFromSnapshot' }, $false)) { . ([scriptblock]::Create($f.Extent.Text)) }
 function Get-CimInstance { $null }
 function State { ('brillo {0}, contraste {1}, rojo {2}, verde {3}, azul {4}, modo {5}, temp {6}' -f [R6PBM.Mon]::V[0x10], [R6PBM.Mon]::V[0x12], [R6PBM.Mon]::V[0x16], [R6PBM.Mon]::V[0x18], [R6PBM.Mon]::V[0x1A], [R6PBM.Mon]::V[0xDC], [R6PBM.Mon]::V[0x14]) }
 
@@ -94,7 +94,13 @@ Check 'El brillo movió los colores (como en tu monitor)' ([R6PBM.Mon]::V[0x16] 
 Check 'Plan B: al volver a elegir la temperatura, los colores regresan a 20' ((State) -eq $orig) "quedó: $(State) / original: $orig"
 Check 'Ya no reporta fallas de colores' (@($script:MonUndoFailed).Count -eq 0) (@($script:MonUndoFailed | ForEach-Object { $_.Code }) -join ',')
 
-# 5) Un monitor que de plano no acepta un valor: se reporta en vez de quedar callado
+# 5) "Como estaba" en el desplegable: la foto se convierte en perfil con los mismos valores
+[R6PBM.Mon]::ResetLikeUser()
+$cp = ConvertTo-MonProfileFromSnapshot (Get-MonSnapshot '*')
+Check '"Como estaba" muestra brillo 55, contraste 50, colores 20, temperatura 12' ($cp.Brightness -eq 55 -and $cp.Contrast -eq 50 -and $cp.Red -eq 20 -and $cp.UseRGB -and $cp.Preset -eq 12 -and $cp.UsePreset) "$($cp.Brightness) $($cp.Contrast) $($cp.Red) $($cp.Preset)"
+Check '"Como estaba" con gamma normal = 1.00' ([double]$cp.Gamma -eq 1.0) $cp.Gamma
+
+# 6) Un monitor que de plano no acepta un valor: se reporta en vez de quedar callado
 [R6PBM.Mon]::Reset()
 $bad = @([pscustomobject]@{ Index = 0; Code = 0x99; Val = 3 })
 Undo-MonProfile $bad

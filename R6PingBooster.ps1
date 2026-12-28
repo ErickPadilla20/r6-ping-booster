@@ -1683,6 +1683,30 @@ function New-MonProfileFromCurrent([string]$name, $sup) {
     return $p
 }
 
+# Convierte la foto "como estaba" en un perfil para verla en los controles
+function ConvertTo-MonProfileFromSnapshot($snap) {
+    $p = New-MonProfile 'Como estaba'
+    if (-not $snap) { return $p }
+    $keyOf = @{ 0x10 = 'Brightness'; 0x12 = 'Contrast'; 0x87 = 'Sharpness'; 0x16 = 'Red'; 0x18 = 'Green'; 0x1A = 'Blue'; 0xDC = 'Mode'; 0x14 = 'Preset' }
+    $seen = @{}
+    foreach ($v in @($snap.Values)) {
+        if ($v.Code -eq 'WMI') { $p.UseBrightness = $true; $p.Brightness = [int]$v.Val; continue }
+        $k = $keyOf[[int]$v.Code]; if (-not $k -or $seen[$k]) { continue }
+        $seen[$k] = $true
+        if ($k -in 'Mode', 'Preset') { $p."Use$k" = $true; $p.$k = [int]$v.Val; continue }
+        $max = 100; $g = $null; try { $g = [R6PBM.Mon]::Get([int]$v.Index, [int]$v.Code) } catch {}; if ($g -and $g[1] -gt 0) { $max = $g[1] }
+        $p.$k = [int][math]::Round(100.0 * [int]$v.Val / $max)
+        if ($k -in 'Red', 'Green', 'Blue') { $p.UseRGB = $true } else { $p."Use$k" = $true }
+    }
+    $p.UseGamma = $true; $p.Gamma = 1.0
+    if ($snap.Ramp -and @($snap.Ramp).Count -eq 768) {
+        $mid = [double]@($snap.Ramp)[128] / 65535.0
+        if ($mid -gt 0.01 -and $mid -lt 0.99) { $p.Gamma = [math]::Round([math]::Log(128 / 255.0) / [math]::Log($mid), 2) }
+        if ($p.Gamma -lt 0.8 -or $p.Gamma -gt 1.6) { $p.Gamma = 1.0 }
+    }
+    return $p
+}
+
 # Probar o aplicar un perfil desde la app
 $script:MonTest = $null
 function Start-MonitorTest($p, [string]$filter) {
@@ -1921,7 +1945,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.10.3'
+$AppVersion = '1.10.4'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -3127,6 +3151,8 @@ $script:MonCfg = $null
 $script:MonSup = $null
 $script:MonLoading = $false
 $script:MonProfIdx = -1
+$script:MonPseudo = $null      # perfil "Como estaba" (solo para ver/aplicar)
+$script:MonProfOffset = 0      # 1 si el desplegable empieza con "Como estaba"
 $script:MonLive = $null
 $script:MonDirty = @{}
 
@@ -3136,7 +3162,7 @@ function Set-MonStatus([string]$msg, $color = $null) {
 }
 function Get-MonFilter { $i = $cbMon.SelectedIndex; if ($i -le 0) { return '*' }; return [string]$cbMon.Items[$i] }
 function Get-MonProfileAt([int]$i) { $all = @($script:MonCfg.Profiles); if ($i -ge 0 -and $i -lt $all.Count) { return $all[$i] }; return $null }
-function Get-CurrentMonProfile { return (Get-MonProfileAt $script:MonProfIdx) }
+function Get-CurrentMonProfile { if ($script:MonPseudo) { return $script:MonPseudo }; return (Get-MonProfileAt $script:MonProfIdx) }
 function Update-MonLabels {
     foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Red', 'Green', 'Blue') { $script:MonRows[$k].Val.Text = "$($script:MonRows[$k].Bar.Value)%" }
     $script:MonRows['Gamma'].Val.Text = (Format-Inv '{0:0.00}' ($script:MonRows['Gamma'].Bar.Value / 100.0))
@@ -3171,7 +3197,7 @@ function Show-MonProfile($p) {
 # Copia lo que hay en pantalla al perfil que se está editando
 function Read-MonProfileUi {
     $p = Get-CurrentMonProfile
-    if (-not $p -or $script:MonLoading) { return $p }
+    if (-not $p -or $script:MonLoading -or $script:MonPseudo) { return $p }
     foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $p."Use$k" = [bool]$script:MonRows[$k].Chk.Checked; $p.$k = $script:MonRows[$k].Bar.Value }
     $p.UseGamma = [bool]$script:MonRows['Gamma'].Chk.Checked; $p.Gamma = [math]::Round($script:MonRows['Gamma'].Bar.Value / 100.0, 2)
     $p.UseRGB = [bool]$chkRGB.Checked
@@ -3181,10 +3207,25 @@ function Read-MonProfileUi {
     $p.ForceMaxHz = [bool]$chkHz.Checked
     return $p
 }
+# $i es la posición en el desplegable (0 puede ser "Como estaba")
 function Select-MonProfile([int]$i) {
-    $script:MonProfIdx = $i
     $script:MonLoading = $true; if ($cbProf.SelectedIndex -ne $i) { $cbProf.SelectedIndex = $i }; $script:MonLoading = $false
+    if ($script:MonProfOffset -eq 1 -and $i -eq 0) {
+        $script:MonPseudo = ConvertTo-MonProfileFromSnapshot (Get-MonOriginal)
+        $script:MonProfIdx = -1
+    } else {
+        $script:MonPseudo = $null
+        $script:MonProfIdx = $i - $script:MonProfOffset
+    }
+    $ro = [bool]$script:MonPseudo
+    $cardImg.Enabled = -not $ro; $cardCol.Enabled = -not $ro
+    $txtProfName.ReadOnly = $ro; $btnProfDel.Enabled = -not $ro
     Show-MonProfile (Get-CurrentMonProfile)
+    if ($ro) {
+        $o = Get-MonOriginal
+        $txtProfName.Text = "Foto del $($o.Taken)"
+        Set-MonStatus "'Como estaba' es la foto de tu monitor del $($o.Taken). Aplicar = regresar a ella; Copiar = hacer un perfil editable." $Text
+    }
     if ($script:MonLive) { foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Gamma', 'RGB', 'Mode', 'Preset', 'Hz') { $script:MonDirty[$k] = $true } }
 }
 function Update-ProfileLists([string]$select) {
@@ -3192,13 +3233,17 @@ function Update-ProfileLists([string]$select) {
     $cbProf.Items.Clear(); $cbGameProf.Items.Clear(); $cbAfterProf.Items.Clear()
     [void]$cbGameProf.Items.Add('No cambiar el monitor')
     [void]$cbAfterProf.Items.Add('Como estaba')
+    $o = Get-MonOriginal
+    $script:MonProfOffset = 0
+    if ($o) { [void]$cbProf.Items.Add("↺ Como estaba ($($o.Taken))"); $script:MonProfOffset = 1 }
     foreach ($p in @($script:MonCfg.Profiles)) { [void]$cbProf.Items.Add($p.Name); [void]$cbGameProf.Items.Add($p.Name); [void]$cbAfterProf.Items.Add($p.Name) }
     $g = 0; if ($script:MonCfg.Enabled) { $g = $cbGameProf.Items.IndexOf([string]$script:MonCfg.GameProfile); if ($g -lt 1) { $g = 1 } }
     if ($g -ge $cbGameProf.Items.Count) { $g = 0 }
     $cbGameProf.SelectedIndex = $g
     $a = 0; if ($script:MonCfg.AfterGame -ne 'restore') { $a = [math]::Max(0, $cbAfterProf.Items.IndexOf([string]$script:MonCfg.AfterGame)) }; $cbAfterProf.SelectedIndex = $a
     $script:MonLoading = $false
-    $ix = $cbProf.Items.IndexOf($select); if ($ix -lt 0) { $ix = 0 }
+    $ix = $cbProf.Items.IndexOf($select); if ($ix -lt 0) { $ix = $script:MonProfOffset }
+    if ($ix -ge $cbProf.Items.Count) { $ix = 0 }
     if ($cbProf.Items.Count -gt 0) { Select-MonProfile $ix }
 }
 function Update-MonSupportView {
@@ -3370,7 +3415,13 @@ function Add-MonProfile($p) {
     Set-MonStatus "Perfil '$($p.Name)' creado. Acuérdate de GUARDAR." $Text
 }
 $btnProfNew.Add_Click({ Add-MonProfile (New-MonProfile 'Perfil nuevo') })
-$btnProfCopy.Add_Click({ $c = Read-MonProfileUi; if ($c) { $p = Complete-MonProfile ($c | ConvertTo-Json | ConvertFrom-Json); $p.Name = "$($c.Name) (copia)"; Add-MonProfile $p } })
+$btnProfCopy.Add_Click({
+    $c = Read-MonProfileUi
+    if (-not $c) { return }
+    $p = Complete-MonProfile ($c | ConvertTo-Json | ConvertFrom-Json)
+    if ($script:MonPseudo) { $p.Name = 'Como estaba (editable)' } else { $p.Name = "$($c.Name) (copia)" }
+    Add-MonProfile $p
+})
 $btnProfFromCur.Add_Click({
     $tpMon.Cursor = 'WaitCursor'
     $script:MonSup = Get-MonSupport (Get-MonFilter)
@@ -3378,6 +3429,7 @@ $btnProfFromCur.Add_Click({
     Add-MonProfile (New-MonProfileFromCurrent "Mis valores $(Get-Date -Format 'dd-MM HH.mm')" $script:MonSup)
 })
 $btnProfDel.Add_Click({
+    if ($script:MonPseudo) { return }
     $p = Get-CurrentMonProfile
     if (-not $p) { return }
     if (@($script:MonCfg.Profiles).Count -le 1) { Show-Msg 'Debe quedar al menos un perfil.'; return }
@@ -3389,6 +3441,7 @@ $btnProfDel.Add_Click({
     Update-ProfileLists ''
 })
 function Rename-MonProfile {
+    if ($script:MonPseudo) { return }
     $p = Get-CurrentMonProfile; $new = $txtProfName.Text.Trim()
     if (-not $p -or -not $new -or $new -eq $p.Name) { return }
     if (@($script:MonCfg.Profiles | Where-Object { $_.Name -eq $new }).Count -gt 0) { Show-Msg 'Ya hay un perfil con ese nombre.'; $txtProfName.Text = $p.Name; return }
@@ -3410,6 +3463,7 @@ $btnHzMax.Add_Click({
     Update-MonSupportView
 })
 $btnMonApply.Add_Click({
+    if ($script:MonPseudo) { [void](Save-MonLast (Get-MonFilter)); Invoke-MonRestore (Get-MonOriginal) 'como estaba'; return }
     $p = Read-MonProfileUi
     if (-not $p) { return }
     Stop-MonLive $false
@@ -3472,6 +3526,8 @@ $btnMonRevert.Add_Click({
     Add-MenuItem '★  Guardar cómo está AHORA como "como estaba"' {
         $tpMon.Cursor = 'WaitCursor'; $s2 = Get-MonSnapshot '*'; Save-MonOriginal $s2; $tpMon.Cursor = 'Default'
         Log "  Nueva foto de 'como estaba' guardada ($(@($s2.Values).Count) valores)."
+        $cur = Get-CurrentMonProfile; $nm = ''; if ($cur -and -not $script:MonPseudo) { $nm = $cur.Name }
+        Update-ProfileLists $nm
         Set-MonStatus "Guardado: así quedará tu monitor cuando pulses 'Como estaba la primera vez'." $Good
     }
     Add-MenuItem '☀  Quitar el aclarado de sombras (gamma normal)' { try { [void][R6PBM.Mon]::SetGamma(1.0); Set-MonStatus 'Gamma normal ✔' $Good; Log '  Gamma regresada a normal.' } catch {} }
@@ -3486,6 +3542,7 @@ $btnMonSave.Add_Click({
     Stop-MonLive $true
     Save-MonitorUi
     $p = Get-CurrentMonProfile
+    if ($script:MonPseudo) { $p = [pscustomobject]@{ Name = 'Como estaba' } }
     Log "  Monitor guardado: perfil '$($p.Name)' ($(@($script:MonCfg.Profiles).Count) perfiles). Al abrir R6: $(if ($script:MonCfg.Enabled) { "'$($script:MonCfg.GameProfile)'" } else { 'no cambiar' })."
     # El modo juego lee este archivo cada vez que abres R6; solo se actualiza el vigilante si es de una versión vieja
     try { [void](Update-WatcherIfOld) } catch {}
@@ -3594,7 +3651,7 @@ if ($TestMode) {
         'Aprendido'         = { Update-LearnedList }
         'Salidas de audio'  = { Update-OutputList }
         'Audio'             = { Update-AudioView }
-        'Monitor'           = { Initialize-MonitorTab $true; [void](Read-MonProfileUi); foreach ($i in 0..($cbProf.Items.Count - 1)) { $cbProf.SelectedIndex = $i }; [void](Get-RefreshInfo); [void](Get-MonSnapshot '*'); [void](Get-MonDiagnostic); Save-MonitorUi; [void](Save-MonLast '*'); [void](Compare-MonSnapshot (Get-MonLast)); $btnMonRevert.PerformClick(); $menuRevert.Close() }
+        'Monitor'           = { Initialize-MonitorTab $true; [void](Read-MonProfileUi); foreach ($i in 0..($cbProf.Items.Count - 1)) { $cbProf.SelectedIndex = $i }; $cbProf.SelectedIndex = 0; [void](Read-MonProfileUi); [void](ConvertTo-MonProfileFromSnapshot (Get-MonOriginal)); $cbProf.SelectedIndex = $cbProf.Items.Count - 1; [void](Get-RefreshInfo); [void](Get-MonSnapshot '*'); [void](Get-MonDiagnostic); Save-MonitorUi; [void](Save-MonLast '*'); [void](Compare-MonSnapshot (Get-MonLast)); $btnMonRevert.PerformClick(); $menuRevert.Close() }
         'Config. de audio'  = { [void](Get-AudioCfgFromUi); [void](Get-AudioCfg); [void](Get-DuckingOff) }
         'Pros'              = { foreach ($i in 0..($lbPros.Items.Count - 1)) { $lbPros.SelectedIndex = $i } }
         'Lanzador'          = { [void](Get-R6Launcher) }
