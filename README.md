@@ -243,11 +243,13 @@ La app lee las **capacidades** del monitor (modelo y códigos que acepta). Entie
 
 ## Interfaz
 
-- Barra de navegación propia (Ctrl+1 … Ctrl+8 para cambiar de sección). La app recuerda la última sección que usaste.
-- Tema oscuro completo: tablas, listas desplegables y botones con efecto al pasar el mouse.
-- Escala bien con el zoom de Windows (125 %, 150 %).
-- Solo se puede abrir una ventana a la vez, y tiene ícono propio.
-- El registro de actividad tiene botones para limpiarlo y para abrir la carpeta de la app.
+- Diseño oscuro propio: botones con esquinas redondeadas, casillas y deslizadores en naranja, y cada sección agrupada en tarjetas.
+- Barra de navegación con íconos (Ctrl+1 … Ctrl+8 para cambiar de sección). La app recuerda la última sección que usaste.
+- Encabezado con logo e indicadores de estado (cambios aplicados y modo juego).
+- Barra de título y barras de desplazamiento oscuras en Windows 10 y 11.
+- Sección Consejos en tarjetas numeradas; la configuración de cada pro y los consejos de audio tienen títulos resaltados.
+- Registro de actividad con colores: verde = bien, amarillo = aviso, rojo = error.
+- Escala bien con el zoom de Windows (125 %, 150 %). Solo se puede abrir una ventana a la vez.
 
 ## Pruebas automáticas
 
