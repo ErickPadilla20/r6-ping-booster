@@ -228,8 +228,14 @@ La app lee las **capacidades** del monitor (modelo y códigos que acepta). Entie
 **Botones:**
 - **Ver en vivo:** mientras está activo, cada cambio se ve al instante en tu monitor. Al apagarlo regresa como estaba.
 - **Aplicar perfil:** deja puesto el perfil elegido.
-- **↺ Regresar a como estaba:** la primera vez que abres la pestaña, la app guarda una foto de tu monitor (todos los valores que acepta, la gamma y los Hz) en `monitor-original.json`. Este botón regresa todo a esa foto.
-- **Valores de fábrica:** le pide al monitor regresar todo su menú a como vino (código DDC/CI 0x04).
+- **↺ Regresar a como estaba ▾:** abre un menú con:
+  - **Deshacer el último cambio:** antes de cada "Aplicar perfil", "Ver en vivo" o valores de fábrica, la app guarda una foto del monitor en `monitor-antes.json`.
+  - **Como estaba la primera vez:** la foto de `monitor-original.json`.
+  - **Guardar cómo está AHORA como "como estaba":** por si la foto original se tomó cuando el monitor ya estaba cambiado.
+  - **Quitar el aclarado de sombras:** regresa la gamma a la normal.
+  - **De fábrica:** brillo y contraste (DDC/CI 0x05), colores (0x08) o todo (0x04).
+
+  Al regresar, la app lee primero cada valor y solo reenvía los que cambiaron. Esto importa porque volver a mandar el mismo modo de imagen reinicia el brillo en muchos monitores. Además espera entre órdenes (los monitores ignoran las que llegan muy seguidas), vuelve a leer el monitor, reintenta hasta 3 veces y al final muestra valor por valor qué regresó y qué no. Esto se prueba con un **monitor simulado** que ignora órdenes rápidas y reinicia el brillo al cambiar de modo (`tests/monitor-simulado.ps1`).
 - **Diagnóstico:** copia al portapapeles lo que responde tu monitor (capacidades, cada valor, gamma y Hz) para reportar fallas.
 - **Qué poner en el menú del monitor:** explica lo que solo se cambia con los botones del monitor (Black eQualizer, overdrive, baja latencia, HDR, FreeSync/G-Sync…).
 
