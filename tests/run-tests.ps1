@@ -107,7 +107,7 @@ $e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($w
 Check 'El vigilante del modo juego no tiene errores' ($e2.Count -eq 0)
 try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop; Check 'Código de volumen compila' $true } catch { Check 'Código de volumen compila' $false $_.Exception.Message }
 $disp = $ast.EndBlock.Statements | Where-Object { $_.Extent.Text -match "^if \(-not \('R6PB.Disp'" } | Select-Object -First 1
-try { . ([scriptblock]::Create($disp.Extent.Text)); $modes = [R6PB.Disp]::Modes(); Check "Lee resoluciones del monitor ($($modes.Count) modos)" ('R6PB.Disp' -as [type]) } catch { Check 'Lee resoluciones del monitor' $false $_.Exception.Message }
+try { . ([scriptblock]::Create($disp.Extent.Text)); $modes = [R6PB.Disp]::Modes(); Check "Lee resoluciones del monitor ($($modes.Count) modos)" ([bool]('R6PB.Disp' -as [type])) } catch { Check 'Lee resoluciones del monitor' $false $_.Exception.Message }
 if ($IsLinux -or $IsMacOS) { Write-Host '  (omitido: Equalizer APO / tareas programadas solo existen en Windows)' }
 else {
     Check 'Existe Get-ScheduledTask (modo juego automático)' ([bool](Get-Command Get-ScheduledTask -ErrorAction SilentlyContinue))
