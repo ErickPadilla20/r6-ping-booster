@@ -16,7 +16,7 @@ Check 'El script no tiene errores de sintaxis' ($err.Count -eq 0) (($err | ForEa
 
 # 2. Cargar funciones y datos (sin la ventana)
 $funcs = 'Convert-Sens','Set-IniKeys','Get-ProChanges','Format-Inv','Get-IniMap','Complete-Learn','Get-LearnedValue','Get-ProText',
-         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion','Get-EqText','Get-SpatialText','Get-R6AudioText','ConvertFrom-MonCaps','New-MonProfile','Get-DefaultMonProfiles','Complete-MonProfile','Get-MonitorCfg','Save-MonitorCfg'
+         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion','Get-EqText','Get-SpatialText','Get-R6AudioText','Get-GainText','Get-BalanceText','ConvertFrom-MonCaps','New-MonProfile','Get-DefaultMonProfiles','Complete-MonProfile','Get-MonitorCfg','Save-MonitorCfg'
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $funcs -contains $args[0].Name }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
@@ -161,6 +161,16 @@ $sn = Get-R6AudioText ([pscustomobject]@{ UseEQ = $false; EqPreset = 'Suave'; Us
 Check 'Sin ecualizador ni Spatial Audio no se aplica nada' (-not ($sn -match 'Filter|Copy'))
 $pre0 = [double]([regex]::Match((Get-SpatialText 'Audifonos' 100 10), 'Preamp: (-[\d.]+)').Groups[1].Value)
 Check 'Spatial Audio baja el volumen lo justo para no saturar' ($pre0 -lt -2 -and $pre0 -gt -9) "$pre0 dB"
+Check 'Potencia +3 dB se escribe como Preamp positivo' ((Get-GainText 3) -match 'Preamp: 3\.0 dB')
+Check 'Potencia 0 no agrega nada' ((Get-GainText 0) -eq '')
+Check 'Potencia se limita a +12 dB' ((Get-GainText 40) -match 'Preamp: 12\.0 dB')
+Check 'Balance a la izquierda baja el canal derecho' ((Get-BalanceText -2) -match 'Channel: R\s+Preamp: -2\.0 dB')
+Check 'Balance a la derecha baja el canal izquierdo' ((Get-BalanceText 1.5) -match 'Channel: L\s+Preamp: -1\.5 dB')
+$full = Get-R6AudioText ([pscustomobject]@{ UseEQ = $true; EqPreset = 'Suave'; UseSpatial = $true; SpatialMode = 'Audifonos'; SpatialImm = 30; SpatialDist = 3; Gain = 4.5; Balance = -1 })
+Check 'La potencia va antes de todo y el balance al final' (($full.IndexOf('Preamp: 4.5 dB') -ge 0) -and ($full.IndexOf('Preamp: 4.5 dB') -lt $full.IndexOf('Suave')) -and ($full.IndexOf('balance') -gt $full.IndexOf('Spatial Audio')) -and -not ($full -match '[^\x00-\x7F]'))
+$old = Get-R6AudioText ([pscustomobject]@{ UseEQ = $true; EqPreset = 'Suave'; UseSpatial = $false })
+Check 'Configuración vieja (sin potencia ni balance) sigue funcionando' (($old -match 'Suave') -and -not ($old -match 'potencia|balance'))
+Check 'Audífonos compensa los graves del crossfeed' ((Get-SpatialText 'Audifonos' 50 3) -match 'Filter: ON LS Fc 700 Hz Gain -\d')
 if (-not ($IsLinux -or $IsMacOS)) {
     try { $outs = [R6PBA.Vol]::Devices(); Write-Host "  info  salidas de audio en esta PC: $($outs.Count)" } catch { Write-Host "  info  esta PC no tiene salidas de audio activas ($($_.Exception.Message.Split([char]10)[0]))" }
     try { $ss = [R6PBA.Vol]::Sessions(); Write-Host "  info  apps con sonido: $($ss.Count)" } catch { Write-Host '  info  sin sesiones de audio' }

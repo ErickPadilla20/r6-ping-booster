@@ -229,6 +229,53 @@ namespace R6PBUI {
         }
     }
 
+    // Genera un audio de pasos que se mueven de izquierda a derecha (diferencia de volumen y de tiempo entre oídos)
+    public static class Snd {
+        public static void Steps(string path) {
+            int sr = 44100; int n = (int)(sr * 7.2);
+            double[] L = new double[n], R = new double[n];
+            Random rnd = new Random(7);
+            double[] ang = { -90, -90, -45, -45, 0, 0, 45, 45, 90, 90 };
+            double t = 0.35;
+            for (int i = 0; i < ang.Length; i++) { Step(L, R, sr, (int)(t * sr), ang[i], rnd); t += (i % 2 == 0) ? 0.34 : 0.62; }
+            double peak = 1e-9;
+            for (int i = 0; i < n; i++) peak = Math.Max(peak, Math.Max(Math.Abs(L[i]), Math.Abs(R[i])));
+            double k = 0.7 / peak;
+            using (System.IO.BinaryWriter w = new System.IO.BinaryWriter(System.IO.File.Create(path))) {
+                int data = n * 4;
+                w.Write(new char[] { 'R', 'I', 'F', 'F' }); w.Write(36 + data);
+                w.Write(new char[] { 'W', 'A', 'V', 'E', 'f', 'm', 't', ' ' }); w.Write(16); w.Write((short)1); w.Write((short)2);
+                w.Write(sr); w.Write(sr * 4); w.Write((short)4); w.Write((short)16);
+                w.Write(new char[] { 'd', 'a', 't', 'a' }); w.Write(data);
+                for (int i = 0; i < n; i++) { w.Write((short)(L[i] * k * 32767)); w.Write((short)(R[i] * k * 32767)); }
+            }
+        }
+        static void Step(double[] L, double[] R, int sr, int start, double angDeg, Random rnd) {
+            double a = angDeg * Math.PI / 180;
+            double pan = (Math.Sin(a) + 1) / 2;
+            double gl = Math.Cos(pan * Math.PI / 2) * 0.85 + 0.15, gr = Math.Sin(pan * Math.PI / 2) * 0.85 + 0.15;
+            int itd = (int)(Math.Abs(Math.Sin(a)) * 0.00065 * sr);
+            int dl = a > 0 ? itd : 0, dr = a < 0 ? itd : 0;
+            int len = (int)(0.18 * sr);
+            double lp = 0, farL = 0, farR = 0;
+            for (int i = 0; i < len; i++) {
+                double tt = (double)i / sr;
+                double noise = rnd.NextDouble() * 2 - 1;
+                lp += 0.09 * (noise - lp);
+                double heel = Math.Sin(2 * Math.PI * 90 * tt) * Math.Exp(-tt * 60);
+                double body = lp * 1.8 * Math.Exp(-tt * 35);
+                double scuff = (noise - lp) * Math.Exp(-tt * 80) * 0.45;
+                double v = (heel + body + scuff) * 0.6;
+                // El oído lejano oye el sonido más apagado (sombra de la cabeza)
+                farL += 0.25 * (v - farL); farR += 0.25 * (v - farR);
+                double vl = a > 0 ? farL : v, vr = a < 0 ? farR : v;
+                int il = start + i + dl, ir = start + i + dr;
+                if (il < L.Length) L[il] += vl * gl;
+                if (ir < R.Length) R[ir] += vr * gr;
+            }
+        }
+    }
+
     // Interruptor tipo switch (encendido / apagado)
     public class Toggle : CheckBox {
         public Toggle() {
@@ -1470,7 +1517,8 @@ function Get-SpatialText([string]$mode, [int]$imm, [int]$dist) {
         $r2 = $r1 * 0.6
         $dl1 = 4 + 1.6 * $d
         $lp = 7000 - 350 * $d
-        $pre = -20 * [math]::Log10(1 + $b + $r1 + $r2)
+        $pre = -20 * [math]::Log10(1 + $r1 + $r2) - 0.5
+        $bass = -20 * [math]::Log10(1 + $b)
         $o.Add("# R6 Ping Booster - Spatial Audio (audifonos) inmersion $imm distancia $d")
         $o.Add("Preamp: $(& $f $pre) dB")
         $o.Add('Copy: XL=L XR=R EL=L ER=R QL=R QR=L')
@@ -1485,21 +1533,50 @@ function Get-SpatialText([string]$mode, [int]$imm, [int]$dist) {
         $o.Add("Delay: $(& $f ($dl1 * 1.7 + 3)) ms")
         $o.Add('Channel: all')
         $o.Add("Copy: L=L+$(& $f $b)*XR+$(& $f $r1)*EL+$(& $f $r2)*QL R=R+$(& $f $b)*XL+$(& $f $r1)*ER+$(& $f $r2)*QR")
-        if ($d -gt 1) { $o.Add('Channel: L R'); $o.Add("Filter: ON HS Fc 5000 Hz Gain $(& $f (-0.35 * ($d - 1))) dB"); $o.Add('Channel: all') }
+        $o.Add('Channel: L R')
+        $o.Add("Filter: ON LS Fc 700 Hz Gain $(& $f $bass) dB")
+        if ($d -gt 1) { $o.Add("Filter: ON HS Fc 5000 Hz Gain $(& $f (-0.35 * ($d - 1))) dB") }
+        $o.Add('Channel: all')
     }
     return (($o -join "`r`n") + "`r`n")
 }
 # Lo que se activa al abrir R6: ecualizador y/o Spatial Audio
+# Potencia de volumen (ganancia antes de todo) y balance izquierda/derecha
+function Get-GainText([double]$gain) {
+    $gain = [math]::Max(-6.0, [math]::Min(12.0, $gain))
+    if ($gain -eq 0) { return '' }
+    return ("# R6 Ping Booster - potencia de volumen`r`nPreamp: " + (Format-Inv '{0:0.0}' $gain) + " dB`r`n")
+}
+function Get-BalanceText([double]$bal) {
+    $bal = [math]::Max(-6.0, [math]::Min(6.0, $bal))
+    if ($bal -eq 0) { return '' }
+    $ch = 'L'; if ($bal -lt 0) { $ch = 'R' }   # negativo = se oye más la izquierda (baja la derecha)
+    return ("# R6 Ping Booster - balance`r`nChannel: $ch`r`nPreamp: -" + (Format-Inv '{0:0.0}' ([math]::Abs($bal))) + " dB`r`nChannel: all`r`n")
+}
 function Get-R6AudioText($c) {
-    $txt = ''
+    $txt = Get-GainText ([double]$c.Gain)
     if ($c.UseEQ) { $txt += Get-EqText ([string]$c.EqPreset) }
     if ($c.UseSpatial) { $txt += Get-SpatialText ([string]$c.SpatialMode) ([int]$c.SpatialImm) ([int]$c.SpatialDist) }
+    $txt += Get-BalanceText ([double]$c.Balance)
     if (-not $txt) { $txt = "# R6 Ping Booster: sin ecualizador ni Spatial Audio`r`n" }
     return $txt
 }
+# ¿Equalizer APO está instalado en esta salida? ($null = no se sabe)
+function Test-EapoOnDevice([string]$id) {
+    if (-not $id) { return $null }
+    $guid = ($id -split '\}\.')[-1]
+    if ($guid -notmatch '^\{') { $guid = '{' + $guid }
+    $k = "HKLM:\SOFTWARE\Microsoft\Windows\CurrentVersion\MMDevices\Audio\Render\$guid\FxProperties"
+    if (-not (Test-Path $k)) { return $null }
+    try {
+        $p = Get-ItemProperty $k -ErrorAction Stop
+        foreach ($pr in $p.PSObject.Properties) { if ("$($pr.Value)" -match 'EACD2258') { return $true } }
+        return $false
+    } catch { return $null }
+}
 
 function Get-AudioCfg {
-    $d = [ordered]@{ GameVolume = 70; UseEQ = $true; EqPreset = 'Pasos (recomendado)'; UseSpatial = $false; SpatialMode = 'Audifonos'; SpatialImm = 25; SpatialDist = 3; Priority = $true; CloseApps = $false; OutputId = ''; OutputName = ''; OthersPct = 30; NoDucking = $true }
+    $d = [ordered]@{ GameVolume = 70; UseEQ = $true; EqPreset = 'Pasos (recomendado)'; UseSpatial = $false; SpatialMode = 'Audifonos'; SpatialImm = 25; SpatialDist = 3; Gain = 0.0; Balance = 0.0; Priority = $true; CloseApps = $false; OutputId = ''; OutputName = ''; OthersPct = 30; NoDucking = $true }
     if (Test-Path $AudioFile) {
         try { $j = Get-Content $AudioFile -Raw | ConvertFrom-Json; foreach ($p in $j.PSObject.Properties) { $d[$p.Name] = $p.Value } } catch {}
     }
@@ -1625,7 +1702,7 @@ while ($true) {
             }
         }
         $st | ConvertTo-Json -Depth 4 | Set-Content $stateFile
-        if (($cfg.UseEQ -or $cfg.UseSpatial) -and (Test-Path (Join-Path $eapo 'config.txt')) -and (Test-Path (Join-Path $eapo 'r6-pasos.txt'))) {
+        if (($cfg.UseEQ -or $cfg.UseSpatial -or ([double]$cfg.Gain -ne 0) -or ([double]$cfg.Balance -ne 0)) -and (Test-Path (Join-Path $eapo 'config.txt')) -and (Test-Path (Join-Path $eapo 'r6-pasos.txt'))) {
             Copy-Item (Join-Path $eapo 'config.txt') (Join-Path $eapo 'config-antes-r6.txt') -Force
             Set-Content (Join-Path $eapo 'config.txt') 'Include: r6-pasos.txt' -Encoding ASCII
         }
@@ -2377,7 +2454,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.13.0'
+$AppVersion = '1.14.0'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -2439,6 +2516,29 @@ function Set-RichText($rtb, [string]$txt, [switch]$FirstIsTitle) {
         $pos += $ln.Length + 1; $i++
     }
     $rtb.Select(0, 0)
+}
+# Ventana de texto oscura (consejos), con títulos resaltados
+function Show-InfoWindow([string]$title, [string]$text) {
+    if ($TestMode) { Write-Host "[VENTANA] $title"; return }
+    $f = New-Object System.Windows.Forms.Form
+    $f.Text = $title; $f.ClientSize = New-Object System.Drawing.Size(600, 460)
+    $f.StartPosition = 'CenterParent'; $f.FormBorderStyle = 'FixedDialog'; $f.MaximizeBox = $false; $f.MinimizeBox = $false
+    $f.BackColor = $Bg; $f.Font = $Font; $f.ShowInTaskbar = $false
+    if ($form -and $form.Icon) { $f.Icon = $form.Icon }
+    $cd = New-Object R6PBUI.Card
+    $cd.Location = New-Object System.Drawing.Point(12, 12); $cd.Size = New-Object System.Drawing.Size(576, 392); $cd.BackColor = $CardBg
+    $rt = New-Object System.Windows.Forms.RichTextBox
+    $rt.ReadOnly = $true; $rt.BorderStyle = 'None'; $rt.DetectUrls = $false; $rt.ScrollBars = 'Vertical'
+    $rt.Location = New-Object System.Drawing.Point(14, 12); $rt.Size = New-Object System.Drawing.Size(550, 368)
+    $rt.BackColor = $CardBg; $rt.ForeColor = $Text; $rt.Font = New-Object System.Drawing.Font('Segoe UI', 10)
+    $cd.Controls.Add($rt)
+    $ok = New-Btn 'Entendido' 468 414 120 34 -Primary
+    $ok.DialogResult = 'OK'; $f.AcceptButton = $ok; $f.CancelButton = $ok
+    $f.Controls.AddRange(@($cd, $ok))
+    Set-RichText $rt $text
+    $f.Add_Shown({ [R6PBUI.Gfx]::DarkTitle($this); [R6PBUI.Gfx]::DarkTree($this) })
+    [void]$f.ShowDialog($form)
+    $f.Dispose()
 }
 function New-Page($title) {
     $tp = New-Object System.Windows.Forms.TabPage
@@ -3379,62 +3479,54 @@ $tpAud.Controls.AddRange(@($btnAudOn, $btnAudOff))
 $lblAudState = New-Lbl '' 14 354 445 46 $FontSm $Text
 $tpAud.Controls.Add($lblAudState)
 
-# ---- Derecha: ajustes del juego y de Windows ----
-$tpAud.Controls.Add((New-Lbl 'EN EL JUEGO (una sola vez, R6 los guarda)' 480 234 440 20 $FontBold $Accent))
+# ---- Derecha: consejos del juego y de Windows (se abren en una ventana) ----
 $gameTips = @"
-•  Rango dinámico: BAJO (si ves "Modo noche", ese).
-   Comprime el sonido: pasos más fuertes, disparos más suaves.
-•  Música: 0  ·  Efectos: 100  ·  General: 80-100
-   (el volumen real lo pone la app con Windows).
+EN EL JUEGO (una sola vez, R6 los guarda)
+•  Rango dinámico: BAJO (si ves "Modo noche", ese). Comprime el sonido: pasos más fuertes, disparos más suaves.
+•  Música: 0  ·  Efectos: 100  ·  General: 80-100 (el volumen real lo pone la app con Windows).
 •  Chat de voz: pulsar para hablar.
 
 EN WINDOWS (una sola vez)
-•  Sonido espacial de Windows (Windows Sonic / Dolby):
-   DESACTIVADO. Si quieres envolvente usa el Spatial Audio
-   de arriba: se quita solo al cerrar R6. Nunca los dos.
-•  Si tus HyperX tienen control USB con botón 7.1: déjalo
-   APAGADO (sin luz) para jugar R6.
-•  Mejoras de audio de Windows / "Ecualización de sonoridad":
-   apagadas si usas el ecualizador de la app (no los dos).
+•  Sonido espacial de Windows (Windows Sonic / Dolby): DESACTIVADO. Si quieres envolvente usa el Spatial Audio de la app: se quita solo al cerrar R6. Nunca los dos.
+•  Si tus HyperX tienen control USB con botón 7.1: déjalo APAGADO (sin luz) para jugar R6.
+•  Mejoras de audio de Windows / "Ecualización de sonoridad": apagadas si usas el ecualizador de la app.
+•  Equalizer APO debe estar instalado en tu salida: ábrelo con "Elegir salida en APO", marca tus audífonos y reinicia la PC.
 
-CÓMO PROBAR EL ECUALIZADOR
-   Abre un video de R6 con pasos, pulsa "Probar" y compara.
-   Pulsa otra vez para quitarlo. Si suena raro, usa "Suave".
+CÓMO AFINARLO
+•  Pulsa "Probar" y después "Pasos de prueba": oirás pasos de izquierda a derecha con todo lo que elegiste. Pulsa "Probar" otra vez para quitarlo.
+•  Spatial Audio para rankeds: "Competitivo" o apagado. Para jugar relajado o ver videos: "Inmersivo".
+•  Potencia de volumen: súbela solo si tus audífonos suenan bajos aun al 100 %. Con el ecualizador "Pasos" puedes subir hasta +6 dB sin distorsión; más arriba las explosiones pueden saturar.
+•  Si un oído oye menos, usa "Balance" hasta que los pasos del frente suenen al centro.
 "@
-$tipsAud = New-Object System.Windows.Forms.RichTextBox
-$tipsAud.ReadOnly = $true; $tipsAud.BorderStyle = 'None'; $tipsAud.DetectUrls = $false; $tipsAud.ScrollBars = 'Vertical'
-$tipsAud.Location = New-Object System.Drawing.Point(480, 256); $tipsAud.Size = New-Object System.Drawing.Size(445, 82)
-$tipsAud.BackColor = $Panel; $tipsAud.ForeColor = $Text; $tipsAud.Font = New-Object System.Drawing.Font('Consolas', 9)
-Set-RichText $tipsAud $gameTips
-$tpAud.Controls.Add($tipsAud)
-$lblEq = New-Lbl '' 480 340 445 32 $FontSm $Muted
-$tpAud.Controls.Add($lblEq)
-$btnEapo = New-Btn 'Descargar Equalizer APO' 480 374 210 28
-$btnSoundSet = New-Btn 'Configuración de sonido' 698 374 210 28
-$tpAud.Controls.AddRange(@($btnEapo, $btnSoundSet))
 
 # ---- Spatial Audio ----
 $cardSp = New-Object R6PBUI.Card
-$cardSp.Location = New-Object System.Drawing.Point(472, 4); $cardSp.Size = New-Object System.Drawing.Size(460, 222)
+$cardSp.Location = New-Object System.Drawing.Point(472, 4); $cardSp.Size = New-Object System.Drawing.Size(460, 238)
 $cardSp.BackColor = $CardBg
 $tpAud.Controls.Add($cardSp)
 $tipSp = New-Object System.Windows.Forms.ToolTip
 $tipSp.AutoPopDelay = 20000
+function New-HelpMark($x, $y, $tip) {
+    $h = New-Lbl '?' $x $y 16 18 $FontBold $Muted
+    $h.Cursor = [System.Windows.Forms.Cursors]::Help
+    $tipSp.SetToolTip($h, $tip)
+    return $h
+}
 $chkSp = New-Object R6PBUI.Toggle
 $chkSp.Text = 'SPATIAL AUDIO'; $chkSp.Font = $FontBold; $chkSp.ForeColor = $Text
-$chkSp.Location = New-Object System.Drawing.Point(12, 10); $chkSp.Size = New-Object System.Drawing.Size(170, 26)
-$tipSp.SetToolTip($chkSp, 'El sonido se oye alrededor de ti y no dentro de la cabeza. Se activa solo al abrir R6 (con Equalizer APO) y se quita al cerrarlo.')
+$chkSp.Location = New-Object System.Drawing.Point(12, 10); $chkSp.Size = New-Object System.Drawing.Size(158, 26)
+$cardSp.Controls.Add((New-HelpMark 172 14 'Haz que el sonido venga de todo tu alrededor y no de dentro de la cabeza. Se activa solo al abrir R6 (con Equalizer APO) y se quita al cerrarlo.'))
 $btnSpHp = New-Btn 'Audífonos' 262 10 92 26
 $btnSpSpk = New-Btn 'Bocinas' 356 10 92 26
 $btnSpHp.Font = $FontSm; $btnSpSpk.Font = $FontSm
-$tipSp.SetToolTip($btnSpHp, 'Para audífonos como tus HyperX.')
-$tipSp.SetToolTip($btnSpSpk, 'Para bocinas: ensancha el sonido a los lados.')
+$tipSp.SetToolTip($btnSpHp, 'Para audífonos como tus HyperX: crossfeed + cuarto virtual.')
+$tipSp.SetToolTip($btnSpSpk, 'Para bocinas: ensancha el sonido a los lados sin mover el centro.')
 $cardSp.Controls.AddRange(@($chkSp, $btnSpHp, $btnSpSpk))
 $script:SpMode = 'Audifonos'
 
 # Dibujo: tú al centro y las bocinas virtuales alrededor
 $spVis = New-Object System.Windows.Forms.Panel
-$spVis.Location = New-Object System.Drawing.Point(12, 48); $spVis.Size = New-Object System.Drawing.Size(152, 152)
+$spVis.Location = New-Object System.Drawing.Point(12, 48); $spVis.Size = New-Object System.Drawing.Size(156, 156)
 $spVis.BackColor = $CardBg
 $spVis.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($spVis, $true, $null)
 $cardSp.Controls.Add($spVis)
@@ -3450,6 +3542,14 @@ $spVis.Add_Paint({
     $col = $Muted; if ($on) { $col = $Accent }
     $t = $tbSpImm.Value / 100.0; $d = $tbSpDist.Value
     $rr = (22 + $d * 4.6) * $k
+    # Ondas: más amplias con más inmersión
+    if ($on) {
+        for ($i = 1; $i -le 2; $i++) {
+            $wr = (14 + $i * (6 + 10 * $t)) * $k
+            $wp = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb((70 - 25 * $i), $col), 1.2)
+            $g.DrawEllipse($wp, [float]($c - $wr), [float]($c - $wr), [float](2 * $wr), [float](2 * $wr)); $wp.Dispose()
+        }
+    }
     if ($script:SpMode -eq 'Bocinas') { $angs = @(-(30 + 25 * $t), (30 + 25 * $t)) }
     else { $angs = @(0, -(28 + 22 * $t), (28 + 22 * $t), -90, 90, -(145 - 15 * $t), (145 - 15 * $t)) }
     $lp = New-Object System.Drawing.Pen([System.Drawing.Color]::FromArgb(45, $col), 1)
@@ -3473,28 +3573,92 @@ $spVis.Add_Paint({
     $g.FillEllipse($hb, [float]($c - 6 * $k), [float]($c - 9 * $k), [float](12 * $k), [float](15 * $k))
     $g.FillEllipse($hb, [float]($c - 1.8 * $k), [float]($c - 11.5 * $k), [float](3.6 * $k), [float](4 * $k))
     $hb.Dispose()
+    $tf = New-Object System.Drawing.Font('Segoe UI', 7)
+    $tb2 = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(110, 116, 132))
+    $g.DrawString('FRENTE', $tf, $tb2, [float]($c - 17 * $k), [float](1 * $k)); $tf.Dispose(); $tb2.Dispose()
 })
 
-$cardSp.Controls.Add((New-Lbl 'Sintonización' 176 46 200 20 $FontBold $Text))
-$cardSp.Controls.Add((New-Lbl 'Hacia Rendimiento: dirección más nítida, para competir. Hacia Inmersión: más amplio y envolvente (puede costar precisión).' 176 66 274 46 $FontSm $Muted))
-$cardSp.Controls.Add((New-Lbl 'Rendimiento' 176 112 120 16 $FontSm $Muted))
-$lblSpImm = New-Lbl 'Inmersión' 328 112 120 16 $FontSm $Muted
+$cardSp.Controls.Add((New-Lbl 'Sintonización' 176 44 200 20 $FontBold $Text))
+$script:SpPresets = [ordered]@{ 'Competitivo' = @(10, 2); 'Equilibrado' = @(40, 4); 'Inmersivo' = @(80, 7) }
+$script:SpPresetBtns = @()
+$px = 176
+foreach ($pn in $script:SpPresets.Keys) {
+    $pb = New-Btn $pn $px 66 88 24
+    $pb.Font = $FontSm; $pb.Tag = $pn
+    $pb.Add_Click({ $v = $script:SpPresets[$this.Tag]; $tbSpImm.Value = $v[0]; $tbSpDist.Value = $v[1]; if (-not $chkSp.Checked) { $chkSp.Checked = $true } })
+    $cardSp.Controls.Add($pb); $script:SpPresetBtns += $pb
+    $px += 92
+}
+$tipSp.SetToolTip($script:SpPresetBtns[0], 'Para rankeds: casi sin efecto, la dirección de los pasos queda nítida.')
+$tipSp.SetToolTip($script:SpPresetBtns[1], 'Un poco más abierto, sin perder mucha precisión.')
+$tipSp.SetToolTip($script:SpPresetBtns[2], 'Envolvente, para jugar relajado o ver videos.')
+$cardSp.Controls.Add((New-Lbl 'Rendimiento' 176 98 120 16 $FontSm $Muted))
+$lblSpImm = New-Lbl 'Inmersión' 328 98 120 16 $FontSm $Muted
 $lblSpImm.TextAlign = 'TopRight'
 $cardSp.Controls.Add($lblSpImm)
 $tbSpImm = New-Object R6PBUI.Slider
 $tbSpImm.Minimum = 0; $tbSpImm.Maximum = 100; $tbSpImm.SmallChange = 5; $tbSpImm.Value = 25
-$tbSpImm.Location = New-Object System.Drawing.Point(170, 128); $tbSpImm.Size = New-Object System.Drawing.Size(284, 24)
+$tbSpImm.Location = New-Object System.Drawing.Point(170, 113); $tbSpImm.Size = New-Object System.Drawing.Size(284, 24)
 $cardSp.Controls.Add($tbSpImm)
-$cardSp.Controls.Add((New-Lbl 'Distancia' 176 156 100 16 $FontSm $Muted))
-$lblSpDist = New-Lbl '3' 398 156 50 16 $FontBold $Accent
+$cardSp.Controls.Add((New-Lbl 'Distancia' 176 140 100 16 $FontSm $Muted))
+$lblSpDist = New-Lbl '3' 398 140 50 16 $FontBold $Accent
 $lblSpDist.TextAlign = 'TopRight'
 $cardSp.Controls.Add($lblSpDist)
 $tbSpDist = New-Object R6PBUI.Slider
 $tbSpDist.Minimum = 1; $tbSpDist.Maximum = 10; $tbSpDist.Value = 3
-$tbSpDist.Location = New-Object System.Drawing.Point(170, 172); $tbSpDist.Size = New-Object System.Drawing.Size(284, 24)
+$tbSpDist.Location = New-Object System.Drawing.Point(170, 155); $tbSpDist.Size = New-Object System.Drawing.Size(284, 24)
 $cardSp.Controls.Add($tbSpDist)
-$lblSp = New-Lbl '' 176 200 274 18 $FontSm $Muted
+$btnSpSteps = New-Btn '▶  Pasos de prueba' 176 184 136 26
+$btnSpSteps.Font = $FontSm
+$btnSpTest = New-Btn 'Probar' 318 184 130 26
+$btnSpTest.Font = $FontSm
+$tipSp.SetToolTip($btnSpSteps, 'Suenan pasos de izquierda a derecha por tu salida actual. Con "Probar" activo los oyes con ecualizador, Spatial Audio y potencia.')
+$tipSp.SetToolTip($btnSpTest, 'Activa ahora mismo (sin abrir R6) el ecualizador, el Spatial Audio y la potencia que elegiste.')
+$cardSp.Controls.AddRange(@($btnSpSteps, $btnSpTest))
+$lblSp = New-Lbl '' 12 214 436 18 $FontSm $Muted
 $cardSp.Controls.Add($lblSp)
+
+# ---- Potencia de volumen ----
+$cardGain = New-Object R6PBUI.Card
+$cardGain.Location = New-Object System.Drawing.Point(472, 248); $cardGain.Size = New-Object System.Drawing.Size(460, 166)
+$cardGain.BackColor = $CardBg
+$tpAud.Controls.Add($cardGain)
+$cardGain.Controls.Add((New-Lbl 'POTENCIA DE VOLUMEN' 12 10 180 20 $FontBold $Text))
+$cardGain.Controls.Add((New-HelpMark 190 10 'Aumentar este valor potenciará el volumen antes del procesamiento (ecualizador y Spatial Audio). Solo funciona con Equalizer APO y se quita al cerrar R6.'))
+function New-ValueBox($x, $y) {
+    $vb = New-Object R6PBUI.Card
+    $vb.Radius = 6; $vb.BackColor = $Panel2
+    $vb.Location = New-Object System.Drawing.Point($x, $y); $vb.Size = New-Object System.Drawing.Size(76, 26)
+    $vl = New-Lbl '' 0 0 76 26 $FontSm $Text
+    $vl.TextAlign = 'MiddleCenter'
+    $vb.Controls.Add($vl)
+    return @($vb, $vl)
+}
+$cardGain.Controls.Add((New-Lbl 'Ganancia' 12 42 70 18 $FontSm $Muted))
+$tbGain = New-Object R6PBUI.Slider
+$tbGain.Minimum = -12; $tbGain.Maximum = 24; $tbGain.Value = 0
+$tbGain.Location = New-Object System.Drawing.Point(84, 38); $tbGain.Size = New-Object System.Drawing.Size(282, 24)
+$vbGain = New-ValueBox 372 37
+$lblGain = $vbGain[1]
+$cardGain.Controls.Add((New-Lbl 'Balance' 12 76 70 18 $FontSm $Muted))
+$tbBal = New-Object R6PBUI.Slider
+$tbBal.Minimum = -12; $tbBal.Maximum = 12; $tbBal.Value = 0
+$tbBal.Location = New-Object System.Drawing.Point(84, 72); $tbBal.Size = New-Object System.Drawing.Size(282, 24)
+$vbBal = New-ValueBox 372 71
+$lblBal = $vbBal[1]
+$cardGain.Controls.AddRange(@($tbGain, $vbGain[0], $tbBal, $vbBal[0]))
+$tipSp.SetToolTip($tbGain, 'De -6 a +12 dB, en pasos de 0.5. Doble clic: 0 dB.')
+$tipSp.SetToolTip($tbBal, 'Si un oído oye menos, mueve hacia ese lado. Doble clic: centro.')
+$tbGain.Add_DoubleClick({ $tbGain.Value = 0 })
+$tbBal.Add_DoubleClick({ $tbBal.Value = 0 })
+$lblEq = New-Lbl '' 12 102 436 30 $FontSm $Muted
+$cardGain.Controls.Add($lblEq)
+$btnAudTips = New-Btn 'Ajustes de R6 y Windows' 12 132 146 26
+$btnEapo = New-Btn 'Elegir salida en APO' 162 132 140 26
+$btnSoundSet = New-Btn 'Sonido de Windows' 306 132 142 26
+foreach ($b in @($btnAudTips, $btnEapo, $btnSoundSet)) { $b.Font = $FontSm }
+$cardGain.Controls.AddRange(@($btnAudTips, $btnEapo, $btnSoundSet))
+$tipSp.SetToolTip($btnAudTips, 'Qué poner en el menú de audio de R6 y en Windows, y cómo afinar todo.')
 
 $script:Outputs = @()
 $script:EqTesting = $false
@@ -3531,10 +3695,24 @@ function Update-AudioView {
         $lblHs.ForeColor = $Text
         $lblHs.Text = "Elige tus audífonos. Si van por cable de 3.5 mm aparecen como la tarjeta de sonido (Realtek u otra)."
     }
-    if (Test-Eapo) { $lblEq.Text = "Equalizer APO instalado ✔  Al abrir R6 se activa el ecualizador '$($cbEq.Text)'; al cerrarlo vuelve el tuyo."; $lblEq.ForeColor = $Good }
-    else { $lblEq.Text = 'Para el ecualizador instala Equalizer APO (gratis) y en su instalador marca tus audífonos. Sin él, el modo juego cambia volumen, salida y apps.'; $lblEq.ForeColor = $Warn }
-    $btnEqTest.Enabled = (Test-Eapo)
-    if ($script:EqTesting) { $btnEqTest.Text = 'Quitar prueba' } else { $btnEqTest.Text = 'Probar' }
+    $eapo = Test-Eapo
+    if (-not $eapo) {
+        $lblEq.Text = 'Instala Equalizer APO (gratis) y en su instalador marca tus audífonos. Sin él no hay ecualizador, Spatial Audio ni potencia.'; $lblEq.ForeColor = $Warn
+        $btnEapo.Text = 'Descargar Equalizer APO'
+    } else {
+        $btnEapo.Text = 'Elegir salida en APO'
+        $chkOut = $o; if (-not $chkOut) { $chkOut = $def }
+        $on = $null; if ($chkOut) { $on = Test-EapoOnDevice $chkOut.Id }
+        if ($on -eq $false) { $lblEq.Text = "Equalizer APO está instalado, pero no lo veo en '$($chkOut.Name)'. Pulsa 'Elegir salida en APO', márcala y reinicia la PC."; $lblEq.ForeColor = $Warn }
+        elseif ($on -eq $true) { $lblEq.Text = "Equalizer APO activo en '$($chkOut.Name)' ✔  Todo esto se activa al abrir R6 y se quita al cerrarlo."; $lblEq.ForeColor = $Good }
+        else { $lblEq.Text = 'Equalizer APO instalado ✔  Ecualizador, Spatial Audio y potencia se activan al abrir R6 y se quitan al cerrarlo.'; $lblEq.ForeColor = $Good }
+    }
+    foreach ($b in @($btnEqTest, $btnSpTest)) {
+        $b.Enabled = $eapo
+        if ($script:EqTesting) { $b.Text = 'Quitar prueba'; $b.BackColor = $Good; $b.ForeColor = [System.Drawing.Color]::Black }
+        else { $b.Text = 'Probar'; $b.BackColor = $Panel2; $b.ForeColor = $Text }
+        $b.Invalidate()
+    }
     Update-SpatialView
     $st = Get-AudioTaskState
     if ($st -eq 'off') { $lblAudState.Text = 'Estado: desactivado.'; $lblAudState.ForeColor = $Muted }
@@ -3545,6 +3723,7 @@ function Get-AudioCfgFromUi {
     return [pscustomobject]@{
         GameVolume = $tbVol.Value; UseEQ = [bool]$chkEq.Checked; EqPreset = [string]$cbEq.Text
         UseSpatial = [bool]$chkSp.Checked; SpatialMode = [string]$script:SpMode; SpatialImm = [int]$tbSpImm.Value; SpatialDist = [int]$tbSpDist.Value
+        Gain = [double]($tbGain.Value / 2.0); Balance = [double]($tbBal.Value / 2.0)
         Priority = [bool]$chkAutoPrio.Checked; CloseApps = [bool]$chkAutoKill.Checked
         OutputId = $(if ($o) { $o.Id } else { '' }); OutputName = $(if ($o) { $o.Name } else { '' })
         OthersPct = [int]$numOthers.Value; NoDucking = [bool]$chkNoDuck.Checked
@@ -3567,10 +3746,23 @@ function Update-SpatialView {
     }
     $lblSpDist.Text = [string]$tbSpDist.Value
     foreach ($ctl in @($tbSpImm, $tbSpDist)) { $ctl.Enabled = $chkSp.Checked }
+    foreach ($pb in $script:SpPresetBtns) {
+        $v = $script:SpPresets[$pb.Tag]
+        $match = $chkSp.Checked -and $tbSpImm.Value -eq $v[0] -and $tbSpDist.Value -eq $v[1]
+        if ($match) { $pb.BackColor = $Accent; $pb.ForeColor = [System.Drawing.Color]::Black } else { $pb.BackColor = $Panel2; $pb.ForeColor = $Text }
+        $pb.Invalidate()
+    }
+    $gv = $tbGain.Value / 2.0
+    $lblGain.Text = $(if ($gv -gt 0) { '+' } else { '' }) + (Format-Inv '{0:0.0}' $gv) + ' dB'
+    $lblGain.ForeColor = $(if ($gv -gt 6) { $Warn } elseif ($gv -ne 0) { $Accent } else { $Text })
+    $bv = $tbBal.Value / 2.0
+    $lblBal.Text = $(if ($bv -eq 0) { 'Centro' } elseif ($bv -lt 0) { 'Izq ' + (Format-Inv '{0:0.0}' (-$bv)) } else { 'Der ' + (Format-Inv '{0:0.0}' $bv) })
+    $lblBal.ForeColor = $(if ($bv -ne 0) { $Accent } else { $Text })
     if (-not (Test-Eapo)) { $lblSp.Text = 'Necesita Equalizer APO (botón de abajo).'; $lblSp.ForeColor = $Warn }
-    elseif (-not $chkSp.Checked) { $lblSp.Text = 'Apagado. Para R6 competitivo es lo más preciso.'; $lblSp.ForeColor = $Muted }
-    elseif ($script:EqTesting) { $lblSp.Text = 'Probando: mueve los controles y escucha.'; $lblSp.ForeColor = $Good }
-    else { $lblSp.Text = "Pruébalo con 'Probar' (a la izquierda)."; $lblSp.ForeColor = $Muted }
+    elseif ($gv -gt 6) { $lblSp.Text = "Potencia +$(Format-Inv '{0:0.0}' $gv) dB: si oyes que truena en explosiones, bájala."; $lblSp.ForeColor = $Warn }
+    elseif ($script:EqTesting) { $lblSp.Text = 'Probando: mueve los controles y pulsa "Pasos de prueba".'; $lblSp.ForeColor = $Good }
+    elseif (-not $chkSp.Checked) { $lblSp.Text = 'Spatial Audio apagado: lo más preciso para competir.'; $lblSp.ForeColor = $Muted }
+    else { $lblSp.Text = 'Pulsa "Probar" y luego "Pasos de prueba" para escucharlo.'; $lblSp.ForeColor = $Muted }
     $spVis.Invalidate()
 }
 $script:SpTimer = New-Object System.Windows.Forms.Timer
@@ -3581,7 +3773,7 @@ $script:SpTimer.Add_Tick({
     if ($script:EqTesting) { [void](Start-EqTest (Get-AudioCfgFromUi)); return }
     if ((Get-AudioTaskState) -ne 'off') {
         $ui = Get-AudioCfgFromUi; $c = Get-AudioCfg
-        foreach ($k in 'UseSpatial', 'SpatialMode', 'SpatialImm', 'SpatialDist') { $c.$k = $ui.$k }
+        foreach ($k in 'UseSpatial', 'SpatialMode', 'SpatialImm', 'SpatialDist', 'Gain', 'Balance') { $c | Add-Member -NotePropertyName $k -NotePropertyValue $ui.$k -Force }
         Save-AudioCfg $c
         try { [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), (Get-R6AudioText $c), [System.Text.Encoding]::ASCII) } catch {}
     }
@@ -3592,6 +3784,21 @@ $tbSpImm.Add_ValueChanged({ Request-SpatialSave })
 $tbSpDist.Add_ValueChanged({ Request-SpatialSave })
 $btnSpHp.Add_Click({ $script:SpMode = 'Audifonos'; Request-SpatialSave })
 $btnSpSpk.Add_Click({ $script:SpMode = 'Bocinas'; Request-SpatialSave })
+$tbGain.Add_ValueChanged({ Request-SpatialSave })
+$tbBal.Add_ValueChanged({ Request-SpatialSave })
+$btnSpTest.Add_Click({ $btnEqTest.PerformClick() })
+$btnAudTips.Add_Click({ Show-InfoWindow 'Ajustes de audio para R6' $gameTips })
+$btnSpSteps.Add_Click({
+    try {
+        $wav = Join-Path $env:TEMP "r6pb-pasos-$AppVersion.wav"
+        if (-not (Test-Path $wav)) { [R6PBUI.Snd]::Steps($wav) }
+        if ($script:StepsPlayer) { $script:StepsPlayer.Stop() }
+        $script:StepsPlayer = New-Object System.Media.SoundPlayer $wav
+        $script:StepsPlayer.Play()
+        if ($script:EqTesting) { Log '  Pasos de prueba: izquierda → centro → derecha (con tu ecualizador, Spatial Audio y potencia).' }
+        else { Log '  Pasos de prueba: izquierda → centro → derecha (sonido normal; pulsa "Probar" para oírlos con tus ajustes).' }
+    } catch { Log "  No pude reproducir los pasos de prueba: $($_.Exception.Message)" }
+})
 $btnVolNow.Add_Click({ $v = Get-SysVolume; if ($null -ne $v) { $tbVol.Value = [math]::Max(5, $v) } else { Show-Msg 'No pude leer el volumen de Windows.' } })
 $btnOutNow.Add_Click({
     $o = Get-SelectedOutput
@@ -3609,8 +3816,12 @@ $btnEqTest.Add_Click({
     }
     Update-AudioView
 })
-$btnEapo.Add_Click({ Start-Process 'https://sourceforge.net/projects/equalizerapo/' })
+$btnEapo.Add_Click({
+    $ds = Join-Path $env:ProgramFiles 'EqualizerAPO\DeviceSelector.exe'
+    if ((Test-Eapo) -and (Test-Path $ds)) { Start-Process $ds } else { Start-Process 'https://sourceforge.net/projects/equalizerapo/' }
+})
 $btnSoundSet.Add_Click({ Start-Process 'ms-settings:sound' })
+$form.Add_FormClosing({ if ($script:StepsPlayer) { $script:StepsPlayer.Stop() } })
 $btnAudOn.Add_Click({
     if ($script:EqTesting) { Stop-EqTest; $script:EqTesting = $false }
     $c = Get-AudioCfgFromUi
@@ -3620,6 +3831,7 @@ $btnAudOn.Add_Click({
         $extra = @()
         if ($c.OutputName) { $extra += "salida: $($c.OutputName)" }
         if ($c.UseEQ -and (Test-Eapo)) { $extra += "ecualizador '$($c.EqPreset)'" }
+        if ([double]$c.Gain -ne 0 -and (Test-Eapo)) { $extra += "potencia $(Format-Inv '{0:+0.0;-0.0}' ([double]$c.Gain)) dB" }
         if ($c.UseSpatial -and (Test-Eapo)) { $extra += "Spatial Audio ($($c.SpatialMode.Replace('Audifonos', 'audífonos').Replace('Bocinas', 'bocinas')))" }
         if ($c.OthersPct -lt 100) { $extra += "otras apps al $($c.OthersPct)%" }
         Show-Msg ("Modo juego automático activado.`n`nAl abrir R6: volumen $($c.GameVolume)%, " + ($extra -join ', ') + ".`nAl cerrarlo: todo regresa como estaba.`n`nSe activa solo cada vez que inicias Windows.")
@@ -3636,6 +3848,7 @@ $tpAud.Add_Enter({
     $script:SpMode = $(if ($c.SpatialMode -eq 'Bocinas') { 'Bocinas' } else { 'Audifonos' })
     $chkSp.Checked = [bool]$c.UseSpatial
     $tbSpImm.Value = [math]::Min(100, [math]::Max(0, [int]$c.SpatialImm)); $tbSpDist.Value = [math]::Min(10, [math]::Max(1, [int]$c.SpatialDist))
+    $tbGain.Value = [int][math]::Round([double]$c.Gain * 2); $tbBal.Value = [int][math]::Round([double]$c.Balance * 2)
     $script:SpLoading = $false; $script:SpTimer.Stop()
     Update-OutputList
     Update-AudioView
@@ -4066,7 +4279,7 @@ $btnMonDiag.Add_Click({
     Add-Content -Path $LogFile -Value $d -ErrorAction SilentlyContinue
     Show-Msg ($d + "`n(Copiado al portapapeles: pégalo en el chat si algo no funciona.)")
 })
-$lnkTips.Add_LinkClicked({ Show-Msg $monTips })
+$lnkTips.Add_LinkClicked({ Show-InfoWindow 'Qué poner en el menú del monitor' ("MENÚ DEL MONITOR`n" + $monTips) })
 
 function Add-MonProfile($p) {
     [void](Read-MonProfileUi)
@@ -4292,7 +4505,6 @@ function Add-PageCard($page, [int]$x, [int]$y, [int]$w, [int]$h, [int]$dx = 0, [
 [void](Add-PageCard $tpMp 6 6 462 408 0 2)
 [void](Add-PageCard $tpMp 474 6 458 408 2 2)
 [void](Add-PageCard $tpAud 6 4 462 410 2 2)
-[void](Add-PageCard $tpAud 472 230 460 184 0 2)
 
 # ---------- Barra de navegación (reemplaza los encabezados de pestañas, que Windows pinta en blanco) ----------
 $navBar = New-Object System.Windows.Forms.Panel
@@ -4461,7 +4673,7 @@ if ($TestMode) {
         'Aprendido'         = { Update-LearnedList }
         'Salidas de audio'  = { Update-OutputList }
         'Audio'             = { Update-AudioView }
-        'Spatial Audio'     = { $chkSp.Checked = $true; $btnSpSpk.PerformClick(); $tbSpImm.Value = 80; $btnSpHp.PerformClick(); $tbSpDist.Value = 6; [void](Get-R6AudioText (Get-AudioCfgFromUi)); $spVis.Refresh(); $tbSpImm.Value = 25; $tbSpDist.Value = 3 }
+        'Spatial Audio'     = { $chkSp.Checked = $true; $btnSpSpk.PerformClick(); $tbSpImm.Value = 80; $btnSpHp.PerformClick(); $script:SpPresetBtns[0].PerformClick(); $tbGain.Value = 4; $tbBal.Value = -2; $txt = Get-R6AudioText (Get-AudioCfgFromUi); if ($txt -notmatch 'Preamp: 2.0 dB' -or $txt -notmatch 'Channel: R') { throw 'potencia o balance no salen en el archivo' }; $spVis.Refresh(); $w = Join-Path $env:TEMP 'r6pb-prueba.wav'; [R6PBUI.Snd]::Steps($w); if ((Get-Item $w).Length -lt 1000000) { throw 'el audio de pasos salió vacío' }; Remove-Item $w; $btnAudTips.PerformClick(); $tbGain.Value = 0; $tbBal.Value = 0 }
         'Monitor'           = { Initialize-MonitorTab $true; [void](Read-MonProfileUi); foreach ($i in 0..($cbProf.Items.Count - 1)) { $cbProf.SelectedIndex = $i }; $cbProf.SelectedIndex = 0; [void](Read-MonProfileUi); [void](ConvertTo-MonProfileFromSnapshot (Get-MonOriginal)); $cbProf.SelectedIndex = $cbProf.Items.Count - 1; [void](Get-RefreshInfo); [void](Get-MonSnapshot '*'); [void](Get-MonDiagnostic); Save-MonitorUi; [void](Save-MonLast '*'); [void](Compare-MonSnapshot (Get-MonLast)); $btnMonRevert.PerformClick(); $menuRevert.Close() }
         'Config. de audio'  = { [void](Get-AudioCfgFromUi); [void](Get-AudioCfg); [void](Get-DuckingOff) }
         'Pros'              = { foreach ($i in 0..($lbPros.Items.Count - 1)) { $lbPros.SelectedIndex = $i } }

@@ -241,16 +241,23 @@ La app lee las **capacidades** del monitor (modelo y códigos que acepta). Entie
 
 **Escalado de Windows:** con el escalado en 125 % o 150 %, toda la ventana se agranda parejo y ya no se enciman los textos.
 
-## Spatial Audio (sección Audio/Auto)
+## Spatial Audio y Potencia de volumen (sección Audio/Auto)
 
-Hace que el sonido se oiga alrededor de ti y no "dentro de la cabeza". Funciona con Equalizer APO y, como el ecualizador, se activa solo al abrir R6 y se quita al cerrarlo.
+Funcionan con Equalizer APO y, como el ecualizador, se activan solo al abrir R6 y se quitan al cerrarlo.
 
-- **Audífonos:** mezcla un poco de cada lado en el otro con el retraso natural entre oídos (crossfeed) y agrega reflejos cortos de un cuarto virtual.
+**Spatial Audio** hace que el sonido se oiga alrededor de ti y no "dentro de la cabeza":
+- **Audífonos:** mezcla un poco de cada lado en el otro con el retraso natural entre oídos (crossfeed), agrega reflejos cortos de un cuarto virtual y compensa los graves para que no suene retumbado.
 - **Bocinas:** ensancha el sonido hacia los lados sin mover el centro.
-- **Rendimiento ↔ Inmersión:** hacia Rendimiento casi no hay efecto y la dirección queda más nítida (lo mejor para competir); hacia Inmersión es más amplio y envolvente.
-- **Distancia (1-10):** qué tan lejos se oyen las bocinas virtuales.
-- El dibujo muestra dónde quedan las bocinas virtuales. Con "Probar" lo escuchas al momento, junto con el ecualizador.
-- No lo combines con Windows Sonic, Dolby Atmos ni el 7.1 virtual de los audífonos.
+- **Ajustes rápidos:** Competitivo (rankeds), Equilibrado e Inmersivo.
+- **Rendimiento ↔ Inmersión** y **Distancia (1-10)** para afinarlo a mano. El dibujo muestra dónde quedan las bocinas virtuales.
+
+**Potencia de volumen:**
+- **Ganancia** de -6 a +12 dB, aplicada antes del ecualizador y del Spatial Audio. Arriba de +6 dB las explosiones pueden saturar.
+- **Balance** izquierda/derecha (±6 dB), por si un oído oye menos.
+
+**Para escucharlo:** "Probar" lo activa al momento sin abrir R6 y "Pasos de prueba" reproduce pasos que van de izquierda a derecha. La app también avisa si Equalizer APO no está instalado en tu salida de audio, y "Elegir salida en APO" abre su Device Selector.
+
+No combines el Spatial Audio con Windows Sonic, Dolby Atmos ni el 7.1 virtual de los audífonos.
 
 ## Interfaz
 
