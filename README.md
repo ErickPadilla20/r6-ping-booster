@@ -199,6 +199,20 @@ Al cerrar R6 regresa todo: salida, volumen, el volumen de cada app y tu ecualiza
 - En Windows: sonido espacial apagado y el 7.1 virtual del control USB de los audífonos apagado. R6 ya hace su propio sonido 3D y procesarlo encima hace más difícil ubicar de dónde viene.
 - No uses al mismo tiempo la "ecualización de sonoridad" de Windows y el ecualizador de la app.
 
+### 8. Monitor
+
+**Lo que la app controla sola** (perfil que se pone al abrir R6 y se quita al cerrarlo, con el modo juego automático de la pestaña 7):
+
+| Ajuste | Cómo lo hace |
+|---|---|
+| Brillo, contraste y nitidez | DDC/CI, el canal por el que Windows le habla al monitor (`SetVCPFeature` con los códigos estándar 0x10, 0x12 y 0x87). Hay que activar "DDC/CI" en el menú del monitor. En laptops, el brillo va por WMI. |
+| Aclarar sombras | Rampa de gamma de Windows (`SetDeviceGammaRamp`). Hace un efecto parecido al Black eQualizer y funciona en cualquier monitor. Se vuelve a aplicar cada 5 s por si el juego la reinicia. |
+| Frecuencia máxima | Si Windows dejó el monitor por debajo de su máximo (por ejemplo 60 Hz en uno de 144), lo sube mientras juegas. El botón "Dejarlo siempre al máximo" lo deja fijo. |
+
+Con **"Probar ahora"** lo ves antes de jugar, y "Quitar prueba" regresa todo. Al cerrar R6 se regresan tus valores de antes; si la PC se apagó a mitad de partida, se arregla al siguiente inicio. "Gamma normal" quita el aclarado si algo se queda raro.
+
+**Lo que se hace en el menú del monitor** (es propio de cada marca y Windows no lo puede cambiar; la app lo explica): modo FPS o Usuario, Black eQualizer o Shadow Boost en un nivel medio, overdrive en "Rápido" (no el máximo, porque crea estelas), baja latencia activada, contraste dinámico, sensor de luz, Eco y HDR apagados, y saturación un poco arriba.
+
 ## Pruebas automáticas
 
 Cada cambio que se sube a este repositorio se prueba en un Windows real con GitHub Actions ([`pruebas.yml`](.github/workflows/pruebas.yml)):
