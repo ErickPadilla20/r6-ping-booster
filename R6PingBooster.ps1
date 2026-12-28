@@ -1229,10 +1229,22 @@ while ($true) {
 }
 '@
 
+function Get-WatcherText {
+    return "# R6PingBooster vigilante v$AppVersion`r`n`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n`$MonProfileFns = @'`r`n" + $MonProfileFns + "`r`n'@`r`n" + $WatcherBody
+}
+# Si el vigilante instalado es de otra versión, lo reemplaza y lo reinicia SIN tocar audio ni nada más.
+function Update-WatcherIfOld {
+    if ((Get-AudioTaskState) -eq 'off') { return $false }
+    $first = ''; if (Test-Path $WatcherFile) { $first = (Get-Content $WatcherFile -TotalCount 1) }
+    if ($first -eq "# R6PingBooster vigilante v$AppVersion") { return $false }
+    [IO.File]::WriteAllText($WatcherFile, (Get-WatcherText), (New-Object System.Text.UTF8Encoding($true)))
+    Stop-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue
+    Start-ScheduledTask -TaskName $AudioTask -ErrorAction SilentlyContinue
+    return $true
+}
 function Enable-AudioAuto {
     $c = Get-AudioCfg; Save-AudioCfg $c
-    $text = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n`$MonProfileFns = @'`r`n" + $MonProfileFns + "`r`n'@`r`n" + $WatcherBody
-    [IO.File]::WriteAllText($WatcherFile, $text, (New-Object System.Text.UTF8Encoding($true)))
+    [IO.File]::WriteAllText($WatcherFile, (Get-WatcherText), (New-Object System.Text.UTF8Encoding($true)))
     if (Test-Eapo) { [IO.File]::WriteAllText((Join-Path $EapoDir 'r6-pasos.txt'), (Get-EqText $c.EqPreset), [System.Text.Encoding]::ASCII) }
     if ($c.NoDucking) { Set-NoDucking }
     $user = "$env:USERDOMAIN\$env:USERNAME"
@@ -1909,7 +1921,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.10.2'
+$AppVersion = '1.10.3'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -3075,7 +3087,7 @@ $tipMon.SetToolTip($chkLive, 'Mientras está activo, cada cambio se ve al instan
 $btnMonApply  = New-SmallBtn $cardAct 'Aplicar perfil' 136 8 118 30
 $btnMonRevert = New-SmallBtn $cardAct '↺ Regresar a como estaba ▾' 260 8 200 30
 $btnMonRevert.BackColor = [System.Drawing.Color]::FromArgb(70, 75, 92)
-$btnMonSave   = New-SmallBtn $cardAct 'GUARDAR PERFILES' 466 8 160 30 -Primary
+$btnMonSave   = New-SmallBtn $cardAct 'GUARDAR MONITOR' 466 8 160 30 -Primary
 $cardAct.Controls.Add((New-Lbl 'Al abrir R6:' 636 4 80 18 $FontSm $Muted))
 $cbGameProf = New-Combo $cardAct 636 22 140
 $cardAct.Controls.Add((New-Lbl 'Al cerrarlo:' 782 4 80 18 $FontSm $Muted))
@@ -3092,6 +3104,7 @@ $cardAct.Controls.AddRange(@($lnkTips, $lnkFactory))
 $tipMon.SetToolTip($btnMonRevert, 'Deshacer el último cambio, regresar a como estaba la primera vez, o valores de fábrica.')
 $tipMon.SetToolTip($lnkFactory, 'Pide al monitor regresar TODO su menú a como vino de fábrica (DDC/CI).')
 $tipMon.SetToolTip($btnMonApply, 'Deja puesto el perfil elegido (por ejemplo "Escritorio").')
+$tipMon.SetToolTip($btnMonSave, 'Guarda solo los perfiles del monitor y qué poner al abrir/cerrar R6. No toca audio, red ni nada más.')
 
 $monTips = @"
 Estas opciones son de cada marca y Windows no las puede cambiar.
@@ -3472,10 +3485,11 @@ $lnkFactory.Add_LinkClicked({ Invoke-MonFactory 0x04 'TODO su menú (brillo, col
 $btnMonSave.Add_Click({
     Stop-MonLive $true
     Save-MonitorUi
-    Log "  Perfiles del monitor guardados ($(@($script:MonCfg.Profiles).Count)). Al jugar: $(if ($script:MonCfg.Enabled) { "'$($script:MonCfg.GameProfile)'" } else { 'no cambiar' })."
-    if ((Get-AudioTaskState) -ne 'off') { try { Enable-AudioAuto } catch {} }
-    Set-MonStatus 'Perfiles guardados ✔' $Good
-    Update-MonAutoText
+    $p = Get-CurrentMonProfile
+    Log "  Monitor guardado: perfil '$($p.Name)' ($(@($script:MonCfg.Profiles).Count) perfiles). Al abrir R6: $(if ($script:MonCfg.Enabled) { "'$($script:MonCfg.GameProfile)'" } else { 'no cambiar' })."
+    # El modo juego lee este archivo cada vez que abres R6; solo se actualiza el vigilante si es de una versión vieja
+    try { [void](Update-WatcherIfOld) } catch {}
+    Set-MonStatus "Perfil del monitor '$($p.Name)' guardado ✔" $Good
 })
 $tpMon.Add_Enter({ if (-not $script:MonCfg) { $tpMon.Cursor = 'WaitCursor'; Initialize-MonitorTab $true; $tpMon.Cursor = 'Default' } else { Update-MonAutoText } })
 $tpMon.Add_Leave({ if ($script:MonLive) { Stop-MonLive $true; Log '  Ver en vivo apagado al salir de la pestaña.' } })
@@ -3516,6 +3530,7 @@ function Start-App {
     Refresh-Profiles
     Restore-AppSettings
     $script:AudioOn = ((Get-AudioTaskState) -ne 'off')
+    try { if (Update-WatcherIfOld) { Log '  Modo juego automático actualizado a esta versión.' } } catch {}
     Update-Status
     $latest = Get-LatestVersion
     if ($latest -and (Test-NewerVersion $latest $AppVersion)) {

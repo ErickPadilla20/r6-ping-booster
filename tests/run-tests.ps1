@@ -128,7 +128,7 @@ $vt = Join-Path $root 'version.txt'
 Check 'version.txt coincide con la app' ((Test-Path $vt) -and ((Get-Content $vt -Raw).Trim() -eq $AppVersion)) "app $AppVersion"
 
 # 8. Código de Windows (compila y responde en Windows real)
-$wt = "`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n`$MonProfileFns = @'`r`n" + $MonProfileFns + "`r`n'@`r`n" + $WatcherBody
+$wt = "# R6PingBooster vigilante v$AppVersion`r`n`$VolCs = @'`r`n" + $VolCs + "`r`n'@`r`n`$MonCs = @'`r`n" + $MonCs + "`r`n'@`r`n`$MonProfileFns = @'`r`n" + $MonProfileFns + "`r`n'@`r`n" + $WatcherBody
 $e2 = $null; [void][System.Management.Automation.Language.Parser]::ParseInput($wt, [ref]$null, [ref]$e2)
 Check 'El vigilante del modo juego no tiene errores' ($e2.Count -eq 0)
 try { Add-Type -TypeDefinition $VolCs -ErrorAction Stop; Check 'Código de audio de Windows compila' $true } catch { Check 'Código de audio de Windows compila' $false $_.Exception.Message }
