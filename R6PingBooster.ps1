@@ -3276,6 +3276,7 @@ function New-AudChk($caption, $y, $checked) {
     return $c
 }
 $chkEq = New-AudChk 'Ecualizador para pasos:' 212 $true
+$chkEq.Size = New-Object System.Drawing.Size(172, 22)
 $cbEq = New-Object System.Windows.Forms.ComboBox
 $cbEq.DropDownStyle = 'DropDownList'
 $cbEq.Location = New-Object System.Drawing.Point(190, 212); $cbEq.Size = New-Object System.Drawing.Size(150, 24)
