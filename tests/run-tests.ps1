@@ -16,7 +16,7 @@ Check 'El script no tiene errores de sintaxis' ($err.Count -eq 0) (($err | ForEa
 
 # 2. Cargar funciones y datos (sin la ventana)
 $funcs = 'Convert-Sens','Set-IniKeys','Get-ProChanges','Format-Inv','Get-IniMap','Complete-Learn','Get-LearnedValue','Get-ProText',
-         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion','Get-EqText','ConvertFrom-MonCaps','New-MonProfile','Get-DefaultMonProfiles','Complete-MonProfile','Get-MonitorCfg','Save-MonitorCfg'
+         'Get-DataCenterOptions','Get-DataCenter','Set-DataCenter','Get-AwsRegion','Get-DataCenterLabel','Get-BloatGrade','Test-NewerVersion','Get-EqText','Get-SpatialText','Get-R6AudioText','ConvertFrom-MonCaps','New-MonProfile','Get-DefaultMonProfiles','Complete-MonProfile','Get-MonitorCfg','Save-MonitorCfg'
 foreach ($f in $ast.FindAll({ $args[0] -is [System.Management.Automation.Language.FunctionDefinitionAst] -and $funcs -contains $args[0].Name }, $false)) {
     . ([scriptblock]::Create($f.Extent.Text))
 }
@@ -148,6 +148,19 @@ foreach ($k in $EqPresets.Keys) {
     Check "Ecualizador '$k' es válido para Equalizer APO" (($eq -match 'Preamp: -\d') -and ($eq -match 'Filter: ON PK') -and -not ($eq -match '[^\x00-\x7F]')) $eq
 }
 Check 'Ecualizador desconocido usa el recomendado' ((Get-EqText 'no existe') -match 'recomendado')
+foreach ($m in 'Audifonos', 'Bocinas') {
+    foreach ($v in @(@(0, 1), @(25, 3), @(100, 10))) {
+        $sp = Get-SpatialText $m $v[0] $v[1]
+        $ok = ($sp -match 'Copy: ') -and ($sp -match 'Delay: \d') -and ($sp -match 'Preamp: -\d') -and -not ($sp -match '\d,\d') -and -not ($sp -match '[^\x00-\x7F]') -and -not ($sp -match 'NaN|Infinity')
+        Check "Spatial Audio $m (inmersión $($v[0]), distancia $($v[1])) es válido para Equalizer APO" $ok $sp
+    }
+}
+$sa = Get-R6AudioText ([pscustomobject]@{ UseEQ = $true; EqPreset = 'Suave'; UseSpatial = $true; SpatialMode = 'Audifonos'; SpatialImm = 30; SpatialDist = 3 })
+Check 'Ecualizador + Spatial Audio van juntos' (($sa -match 'Suave') -and ($sa -match 'Spatial Audio'))
+$sn = Get-R6AudioText ([pscustomobject]@{ UseEQ = $false; EqPreset = 'Suave'; UseSpatial = $false; SpatialMode = 'Audifonos'; SpatialImm = 30; SpatialDist = 3 })
+Check 'Sin ecualizador ni Spatial Audio no se aplica nada' (-not ($sn -match 'Filter|Copy'))
+$pre0 = [double]([regex]::Match((Get-SpatialText 'Audifonos' 100 10), 'Preamp: (-[\d.]+)').Groups[1].Value)
+Check 'Spatial Audio baja el volumen lo justo para no saturar' ($pre0 -lt -2 -and $pre0 -gt -9) "$pre0 dB"
 if (-not ($IsLinux -or $IsMacOS)) {
     try { $outs = [R6PBA.Vol]::Devices(); Write-Host "  info  salidas de audio en esta PC: $($outs.Count)" } catch { Write-Host "  info  esta PC no tiene salidas de audio activas ($($_.Exception.Message.Split([char]10)[0]))" }
     try { $ss = [R6PBA.Vol]::Sessions(); Write-Host "  info  apps con sonido: $($ss.Count)" } catch { Write-Host '  info  sin sesiones de audio' }
