@@ -1521,6 +1521,29 @@ function Undo-MonProfile($prev) {
         $pct = @($bad | Where-Object { [int]$_.Code -notin 0xDC, 0x14 })
         if ($try -eq 3) { $script:MonUndoFailed = $bad }
     }
+    # Plan B para los colores: muchos monitores no dejan escribir rojo/verde/azul directamente, pero
+    # los recargan solos al volver a elegir la temperatura de color (modo de usuario).
+    $rgbBad = @($script:MonUndoFailed | Where-Object { [int]$_.Code -in 0x16, 0x18, 0x1A })
+    if ($rgbBad.Count -gt 0) {
+        foreach ($ix in @($rgbBad | ForEach-Object { [int]$_.Index } | Select-Object -Unique)) {
+            $pre = @($todo | Where-Object { [int]$_.Index -eq $ix -and [int]$_.Code -eq 0x14 }) | Select-Object -First 1
+            if ($pre) {
+                try { [void][R6PBM.Mon]::Set($ix, 0x14, [int]$pre.Val) } catch {}
+                Start-Sleep -Milliseconds 1000
+            }
+            foreach ($x in @($rgbBad | Where-Object { [int]$_.Index -eq $ix })) {
+                $g = $null; try { $g = [R6PBM.Mon]::Get($ix, [int]$x.Code) } catch {}
+                if ($g -and $g[0] -ne [int]$x.Val) { try { [void][R6PBM.Mon]::Set($ix, [int]$x.Code, [int]$x.Val) } catch {}; Start-Sleep -Milliseconds 200 }
+            }
+        }
+        Start-Sleep -Milliseconds 300
+        $still = @()
+        foreach ($x in @($script:MonUndoFailed)) {
+            $g = $null; try { $g = [R6PBM.Mon]::Get([int]$x.Index, [int]$x.Code) } catch {}
+            if (-not $g -or $g[0] -ne [int]$x.Val) { $still += $x }
+        }
+        $script:MonUndoFailed = $still
+    }
 }
 function Get-MonCodeName($code) {
     switch ([int]$code) { 0x10 { 'brillo' } 0x12 { 'contraste' } 0x87 { 'nitidez' } 0x16 { 'rojo' } 0x18 { 'verde' } 0x1A { 'azul' } 0xDC { 'modo de imagen' } 0x14 { 'temperatura' } default { ('0x{0:X2}' -f [int]$code) } }
@@ -1886,7 +1909,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.10.1'
+$AppVersion = '1.10.2'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -3395,7 +3418,9 @@ function Invoke-MonRestore($snap, [string]$label) {
         Set-MonStatus "Gamma y Hz regresados. La foto '$label' no tiene valores del monitor (no respondía por DDC/CI cuando se tomó)." $Warn
         Log "  Regresado ($label): solo gamma y Hz; la foto no tenía valores del monitor."
     } elseif ($cmp.Bad.Count -gt 0) {
-        Set-MonStatus "No regresó todo: $($cmp.Bad -join ', '). Prueba 'Restablecer de fábrica'." $Bad
+        $onlyRgb = @($cmp.Bad | Where-Object { $_ -notmatch '^(rojo|verde|azul) ' }).Count -eq 0
+        if ($onlyRgb) { Set-MonStatus "Todo regresó menos los colores: tu monitor no deja cambiarlos por DDC/CI. Si se ven bien, 'Guardar cómo está AHORA'; si no, 'Colores de fábrica'." $Warn }
+        else { Set-MonStatus "No regresó todo: $($cmp.Bad -join ', '). Prueba 'Restablecer de fábrica'." $Bad }
         Log "  Regresado ($label) con fallas. Bien: $($cmp.Ok -join ', '). Mal: $($cmp.Bad -join ', ')."
     } else {
         Set-MonStatus "Listo ($label) ✔  $($cmp.Ok -join ', '), gamma normal." $Good

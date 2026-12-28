@@ -14,9 +14,15 @@ namespace R6PBM {
   public static class Mon {
     public static Dictionary<int, int> V = new Dictionary<int, int>();
     public static int Drops = 0; static DateTime last = DateTime.MinValue;
+    // Como el monitor del usuario: en el modo de usuario 12 los colores no se pueden escribir,
+    // el brillo los mueve solos, y volver a elegir la temperatura recarga los colores guardados (20).
+    public static bool LikeUser = false;
     public static void Reset() {
       V.Clear(); V[0x10] = 50; V[0x12] = 60; V[0x87] = 40; V[0x16] = 90; V[0x18] = 95; V[0x1A] = 85; V[0xDC] = 0; V[0x14] = 11;
-      Drops = 0; last = DateTime.MinValue;
+      Drops = 0; last = DateTime.MinValue; LikeUser = false;
+    }
+    public static void ResetLikeUser() {
+      Reset(); LikeUser = true; V[0x10] = 55; V[0x12] = 50; V[0x16] = 20; V[0x18] = 20; V[0x1A] = 20; V[0xDC] = 0; V[0x14] = 12;
     }
     public static string[] List() { return new string[] { "0|Monitor PnP genérico" }; }
     public static int[] Get(int i, int c) { int v; if (!V.TryGetValue(c, out v)) return null; return new int[] { v, (c == 0xDC || c == 0x14) ? 255 : 100 }; }
@@ -24,7 +30,10 @@ namespace R6PBM {
       DateTime now = DateTime.Now; bool tooFast = (now - last).TotalMilliseconds < 50; last = now;
       if (!V.ContainsKey(c)) return false;     // código que el monitor no tiene
       if (tooFast) { Drops++; return true; }   // el monitor dice que sí, pero no hace nada
+      if (LikeUser && (c == 0x16 || c == 0x18 || c == 0x1A)) return true;   // no deja escribir colores
       V[c] = v;
+      if (LikeUser && c == 0x10) { V[0x16] = 30; V[0x18] = 30; V[0x1A] = 30; }   // el brillo mueve los colores
+      if (LikeUser && c == 0x14) { V[0x16] = 20; V[0x18] = 20; V[0x1A] = 20; }   // elegir la temperatura los recarga
       if (c == 0xDC) { V[0x10] = 80; V[0x16] = 100; V[0x18] = 100; V[0x1A] = 100; }   // el modo reinicia brillo y colores
       return true;
     }
@@ -75,7 +84,17 @@ Check 'Regresar desde el archivo deja todo como estaba' ((State) -eq $orig) "que
 $cmp = Compare-MonSnapshot $fromFile
 Check 'La comprobación final no encuentra diferencias' ($cmp.Bad.Count -eq 0 -and $cmp.Ok.Count -eq 8) "bien: $($cmp.Ok.Count) mal: $($cmp.Bad -join ', ')"
 
-# 4) Un monitor que de plano no acepta un valor: se reporta en vez de quedar callado
+# 4) Monitor como el del usuario (registro del 28 dic): colores no escribibles que el brillo mueve
+[R6PBM.Mon]::ResetLikeUser(); $orig = State
+$mine = New-MonProfile 'Mi perfil R6'; $mine.UseBrightness = $true; $mine.Brightness = 90; $mine.UseGamma = $true; $mine.Gamma = 1.15
+$snap = Get-MonSnapshot '*'
+foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Gamma', 'RGB', 'Mode', 'Preset', 'Hz') { [void](Set-MonOne $k $mine '*' $snap) }
+Check 'El brillo movió los colores (como en tu monitor)' ([R6PBM.Mon]::V[0x16] -eq 30)
+[void](Restore-MonSnapshot $snap $false)
+Check 'Plan B: al volver a elegir la temperatura, los colores regresan a 20' ((State) -eq $orig) "quedó: $(State) / original: $orig"
+Check 'Ya no reporta fallas de colores' (@($script:MonUndoFailed).Count -eq 0) (@($script:MonUndoFailed | ForEach-Object { $_.Code }) -join ',')
+
+# 5) Un monitor que de plano no acepta un valor: se reporta en vez de quedar callado
 [R6PBM.Mon]::Reset()
 $bad = @([pscustomobject]@{ Index = 0; Code = 0x99; Val = 3 })
 Undo-MonProfile $bad
