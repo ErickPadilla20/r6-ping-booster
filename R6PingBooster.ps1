@@ -2049,7 +2049,19 @@ $tabs.Add_DrawItem({
     $rect = New-Object System.Drawing.RectangleF($e.Bounds.X, $e.Bounds.Y, $e.Bounds.Width, $e.Bounds.Height)
     $e.Graphics.DrawString($s.TabPages[$e.Index].Text, $FontBold, (New-Object System.Drawing.SolidBrush $fgc), $rect, $sf)
 })
-$form.Controls.Add($tabs)
+# Contenedor que recorta el borde blanco del control de pestañas
+$tabHost = New-Object System.Windows.Forms.Panel
+$tabHost.Location = New-Object System.Drawing.Point(10, 112); $tabHost.Size = New-Object System.Drawing.Size(954, 424)
+$tabHost.BackColor = $Panel
+$tabHost.Controls.Add($tabs)
+$form.Controls.Add($tabHost)
+function Fit-Tabs {
+    # Los bordes del control de pestañas quedan fuera del contenedor; solo se ve el contenido
+    $dr = $tabs.DisplayRectangle
+    $l = $dr.X; $t = $dr.Y; $r = $tabs.Width - $dr.Right; $b = $tabs.Height - $dr.Bottom
+    $tabs.Location = New-Object System.Drawing.Point(-$l, -$t)
+    $tabs.Size = New-Object System.Drawing.Size(($tabHost.Width + $l + $r), ($tabHost.Height + $t + $b))
+}
 
 # ---------- Registro ----------
 $form.Controls.Add((New-Lbl 'Registro de actividad' 14 542 300 20 $FontBold $Muted))
@@ -3653,9 +3665,6 @@ function Update-Nav {
     }
 }
 $tabs.Add_SelectedIndexChanged({ Update-Nav })
-# Recorta el control de pestañas para que solo se vea el contenido (sin bordes blancos)
-$tabs.Add_SizeChanged({ try { $tabs.Region = New-Object System.Drawing.Region($tabs.DisplayRectangle) } catch {} })
-$tabs.Add_HandleCreated({ try { $tabs.Region = New-Object System.Drawing.Region($tabs.DisplayRectangle) } catch {} })
 Update-Nav
 
 # Atajos: Ctrl+1 ... Ctrl+8 para cambiar de sección
@@ -3736,6 +3745,8 @@ $form.AutoScaleMode = [System.Windows.Forms.AutoScaleMode]::Dpi
 $form.ResumeLayout($false)
 $script:DpiScale = 1.0
 try { $g = $form.CreateGraphics(); $script:DpiScale = $g.DpiX / 96.0; $g.Dispose() } catch {}
+Fit-Tabs
+$tabHost.Add_SizeChanged({ Fit-Tabs })
 if ($script:DpiScale -gt 1.01) {
     $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     if ($form.Height -gt $wa.Height -or $form.Width -gt $wa.Width) {
