@@ -22,6 +22,17 @@ jobs:
           R6PB_SHOTS: capturas
         run: .\R6PingBooster.ps1
 
+      - name: Capturas en el registro (texto)
+        if: always()
+        shell: powershell
+        run: |
+          Get-ChildItem capturas\*.png -ErrorAction SilentlyContinue | ForEach-Object {
+            $b = [Convert]::ToBase64String([IO.File]::ReadAllBytes($_.FullName))
+            Write-Host "==IMG $($_.Name)=="
+            for ($i = 0; $i -lt $b.Length; $i += 3000) { Write-Host ('IMG:' + $b.Substring($i, [math]::Min(3000, $b.Length - $i))) }
+            Write-Host '==END=='
+          }
+
       - name: Guardar capturas de la ventana
         if: always()
         uses: actions/upload-artifact@v4
