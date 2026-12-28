@@ -1124,16 +1124,19 @@ function Test-NewerVersion([string]$latest, [string]$current) {
 # ==========================================================
 #  INTERFAZ
 # ==========================================================
-function New-Lbl($text, $x, $y, $w, $h, $font = $Font, $color = $Text) {
+# Ojo: PowerShell no distingue mayúsculas, así que los parámetros NO pueden llamarse como los colores/fuentes ($Text, $Font...).
+function New-Lbl($caption, $x, $y, $w, $h, $fnt = $null, $fg = $null) {
+    if ($null -eq $fnt) { $fnt = $script:Font }
+    if ($null -eq $fg) { $fg = $script:Text }
     $l = New-Object System.Windows.Forms.Label
-    $l.Text = $text; $l.Location = New-Object System.Drawing.Point($x, $y)
-    $l.Size = New-Object System.Drawing.Size($w, $h); $l.Font = $font; $l.ForeColor = $color
+    $l.Text = $caption; $l.Location = New-Object System.Drawing.Point($x, $y)
+    $l.Size = New-Object System.Drawing.Size($w, $h); $l.Font = $fnt; $l.ForeColor = $fg
     $l.BackColor = [System.Drawing.Color]::Transparent
     return $l
 }
-function New-Btn($text, $x, $y, $w = 210, $h = 38, [switch]$Primary) {
+function New-Btn($caption, $x, $y, $w = 210, $h = 38, [switch]$Primary) {
     $b = New-Object System.Windows.Forms.Button
-    $b.Text = $text; $b.Location = New-Object System.Drawing.Point($x, $y)
+    $b.Text = $caption; $b.Location = New-Object System.Drawing.Point($x, $y)
     $b.Size = New-Object System.Drawing.Size($w, $h)
     $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Font = $FontBold
     $b.Cursor = [System.Windows.Forms.Cursors]::Hand
@@ -1695,9 +1698,9 @@ $txtDpi.Size = New-Object System.Drawing.Size(70, 24)
 $txtDpi.BackColor = $Panel2; $txtDpi.ForeColor = $Text; $txtDpi.BorderStyle = 'FixedSingle'
 $tpPro.Controls.Add($txtDpi)
 
-function New-Chk($text, $y, $checked) {
+function New-Chk($caption, $y, $checked) {
     $c = New-Object System.Windows.Forms.CheckBox
-    $c.Text = $text; $c.Checked = $checked; $c.ForeColor = $Text; $c.Font = $Font
+    $c.Text = $caption; $c.Checked = $checked; $c.ForeColor = $Text; $c.Font = $Font
     $c.Location = New-Object System.Drawing.Point(655, $y); $c.Size = New-Object System.Drawing.Size(275, 22)
     return $c
 }
