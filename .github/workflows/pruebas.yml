@@ -19,7 +19,16 @@ jobs:
         shell: powershell
         env:
           R6PB_TEST: '1'
+          R6PB_SHOTS: capturas
         run: .\R6PingBooster.ps1
+
+      - name: Guardar capturas de la ventana
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: capturas
+          path: capturas/*.png
+          if-no-files-found: ignore
 
       - name: Análisis de errores con PSScriptAnalyzer
         shell: powershell
