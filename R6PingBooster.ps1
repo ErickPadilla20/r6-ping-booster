@@ -81,8 +81,6 @@ namespace R6PBUI {
                 try {
                     if (c is TextBoxBase || c is ListView || c is ListBox || c is ScrollableControl || c is TreeView)
                         SetWindowTheme(c.Handle, "DarkMode_Explorer", null);
-                    else if (c is ComboBox)
-                        SetWindowTheme(c.Handle, "DarkMode_CFD", null);
                 } catch { }
                 if (c.HasChildren) DarkTree(c);
             }
@@ -136,7 +134,7 @@ namespace R6PBUI {
             Color fc = Enabled ? ForeColor : Gfx.Mix(ForeColor, c, 0.55);
             TextFormatFlags fl = TextFormatFlags.VerticalCenter | TextFormatFlags.WordBreak | TextFormatFlags.EndEllipsis;
             if (TextAlign == ContentAlignment.MiddleLeft) fl |= TextFormatFlags.Left; else fl |= TextFormatFlags.HorizontalCenter;
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(6, 0, Width - 12, Height), fc, fl);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(4, 0, Width - 8, Height), fc, fl);
         }
     }
 
@@ -226,8 +224,8 @@ namespace R6PBUI {
                 }
             }
             Color tc = Enabled ? ForeColor : dim;
-            TextRenderer.DrawText(g, Text, Font, new Rectangle(s + 7, 0, Width - s - 7, Height), tc,
-                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine);
+            TextRenderer.DrawText(g, Text, Font, new Rectangle(s + 6, 0, Width - s - 6, Height), tc,
+                TextFormatFlags.Left | TextFormatFlags.VerticalCenter | TextFormatFlags.EndEllipsis | TextFormatFlags.SingleLine | TextFormatFlags.NoPadding);
         }
     }
 
@@ -2345,6 +2343,7 @@ function New-Btn($caption, $x, $y, $w = 210, $h = 38, [switch]$Primary) {
 function Set-RichText($rtb, [string]$txt, [switch]$FirstIsTitle) {
     $txt = $txt -replace "`r", ''
     $rtb.Text = $txt
+    $rtb.SelectAll(); $rtb.SelectionColor = $rtb.ForeColor; $rtb.SelectionFont = $rtb.Font
     $boldF = New-Object System.Drawing.Font($rtb.Font, [System.Drawing.FontStyle]::Bold)
     $pos = 0; $i = 0
     foreach ($ln in ($txt -split "`n")) {
@@ -2379,7 +2378,7 @@ $form.Font = $Font
 
 $form.GetType().GetProperty('DoubleBuffered', [Reflection.BindingFlags]'NonPublic,Instance').SetValue($form, $true, $null)
 $form.Controls.Add((New-Lbl 'R6 PING BOOSTER' 62 8 360 36 $FontHead $Accent))
-$form.Controls.Add((New-Lbl "Optimizador para Rainbow Six Siege  ·  v$AppVersion  ·  todo se puede revertir" 64 44 360 20 $FontSm $Muted))
+$form.Controls.Add((New-Lbl "Rainbow Six Siege  ·  v$AppVersion  ·  todo se puede revertir" 64 44 360 20 $FontSm $Muted))
 # Fondo del encabezado con degradado y el logo
 $form.Add_Paint({
     param($s, $e)
@@ -2455,9 +2454,9 @@ $logCard.Location = New-Object System.Drawing.Point(10, 540); $logCard.Size = Ne
 $logCard.BackColor = $LogBg
 $form.Controls.Add($logCard)
 $logCard.Controls.Add((New-Lbl 'REGISTRO DE ACTIVIDAD' 14 9 300 18 $FontBold $Muted))
-$btnLogClear = New-Btn 'Limpiar' 784 6 74 24
+$btnLogClear = New-Btn 'Limpiar' 750 6 82 24
 $btnLogClear.Font = $FontSm
-$btnLogFolder = New-Btn 'Abrir carpeta' 862 6 84 24
+$btnLogFolder = New-Btn 'Abrir carpeta' 838 6 108 24
 $btnLogFolder.Font = $FontSm
 $logCard.Controls.AddRange(@($btnLogClear, $btnLogFolder))
 $btnLogClear.Add_Click({ $script:LogBox.Clear() })
@@ -2932,15 +2931,15 @@ for ($i = 0; $i -lt $tipItems.Count; $i++) {
     $nl.TextAlign = 'MiddleCenter'
     $num.Controls.Add($nl)
     $tc.Controls.Add($num)
-    $tc.Controls.Add((New-Lbl $tipItems[$i][0] 56 12 390 22 (New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)) $Text))
+    $tc.Controls.Add((New-Lbl $tipItems[$i][0] 56 12 260 22 (New-Object System.Drawing.Font('Segoe UI', 10.5, [System.Drawing.FontStyle]::Bold)) $Text))
     $tc.Controls.Add((New-Lbl $tipItems[$i][1] 57 36 392 48 $FontSm $Muted))
     if ($i -eq 3) {
         $lnkBloat = New-Object System.Windows.Forms.LinkLabel
         $lnkBloat.Text = 'Medir mi bufferbloat'; $lnkBloat.Font = $FontSm
         $lnkBloat.LinkColor = $Accent; $lnkBloat.ActiveLinkColor = $Text; $lnkBloat.BackColor = [System.Drawing.Color]::Transparent
-        $lnkBloat.Location = New-Object System.Drawing.Point(330, 14); $lnkBloat.Size = New-Object System.Drawing.Size(120, 18); $lnkBloat.TextAlign = 'TopRight'
+        $lnkBloat.Location = New-Object System.Drawing.Point(318, 15); $lnkBloat.Size = New-Object System.Drawing.Size(130, 18); $lnkBloat.TextAlign = 'TopRight'
         $lnkBloat.Add_LinkClicked({ Start-Process 'https://www.waveform.com/tools/bufferbloat' })
-        $tc.Controls.Add($lnkBloat)
+        $tc.Controls.Add($lnkBloat); $lnkBloat.BringToFront()
     }
     $tpTips.Controls.Add($tc)
 }
@@ -2987,7 +2986,7 @@ $chkSens  = New-Chk 'Sensibilidad y ADS' 76 $true
 $chkFov   = New-Chk 'Campo de visión (FOV)' 100 $true
 $chkGfx   = New-Chk 'Gráficos' 124 $true
 $chkDisp  = New-Chk 'Pantalla completa, sin VSync, Reflex' 148 $true
-$chkWin   = New-Chk 'Mouse de Windows 6/11 sin aceleración' 172 $true
+$chkWin   = New-Chk 'Mouse de Windows 6/11 sin acelerar' 172 $true
 $chkRes   = New-Chk 'Resolución nativa (el juego estira)' 196 $true
 $tpPro.Controls.AddRange(@($chkAdapt, $chkSens, $chkFov, $chkGfx, $chkDisp, $chkWin, $chkRes))
 
@@ -3113,7 +3112,7 @@ $tpMp.Controls.AddRange(@($lblLearnVal, $numLearn))
 
 $btnLearnStart = New-Btn '1. Empezar' 480 120 140 36 -Primary
 $btnLearnDone  = New-Btn '2. Ya lo cambié' 628 120 150 36
-$btnLearnClear = New-Btn 'Borrar lo aprendido' 786 120 135 36
+$btnLearnClear = New-Btn 'Borrar aprendido' 786 120 135 36
 $btnLearnDone.Enabled = $false
 $tpMp.Controls.AddRange(@($btnLearnStart, $btnLearnDone, $btnLearnClear))
 $lblLearnStatus = New-Lbl 'Elige una opción y pulsa "1. Empezar".' 480 164 440 70 $Font $Text
