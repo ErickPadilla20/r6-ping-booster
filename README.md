@@ -241,12 +241,20 @@ La app lee las **capacidades** del monitor (modelo y códigos que acepta). Entie
 
 **Escalado de Windows:** con el escalado en 125 % o 150 %, toda la ventana se agranda parejo y ya no se enciman los textos.
 
+## Interfaz
+
+- Barra de navegación propia (Ctrl+1 … Ctrl+8 para cambiar de sección). La app recuerda la última sección que usaste.
+- Tema oscuro completo: tablas, listas desplegables y botones con efecto al pasar el mouse.
+- Escala bien con el zoom de Windows (125 %, 150 %).
+- Solo se puede abrir una ventana a la vez, y tiene ícono propio.
+- El registro de actividad tiene botones para limpiarlo y para abrir la carpeta de la app.
+
 ## Pruebas automáticas
 
 Cada cambio que se sube a este repositorio se prueba en un Windows real con GitHub Actions ([`pruebas.yml`](.github/workflows/pruebas.yml)):
 
 1. **`tests/run-tests.ps1`** con Windows PowerShell 5.1 (el que trae Windows): conversión de sensibilidad para cada pro y DPI, lectura y escritura de `GameSettings.ini`, el modo "aprender", que los números se escriban con punto aunque Windows esté en español, el vigilante del modo juego y que compilen las partes que hablan con Windows (volumen y resoluciones).
-2. **La ventana completa en modo prueba** (`R6PB_TEST=1`): crea las 7 pestañas y ejecuta cada pantalla sin mostrarla.
+2. **La ventana completa en modo prueba** (`R6PB_TEST=1`): crea las 8 secciones, ejecuta cada pantalla y toma una **captura de cada una** para revisar el diseño.
 3. **PSScriptAnalyzer** para detectar errores.
 
 Para correr las pruebas en tu PC: `powershell -ExecutionPolicy Bypass -File tests\run-tests.ps1`

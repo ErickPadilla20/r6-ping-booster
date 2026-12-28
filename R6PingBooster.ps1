@@ -2677,7 +2677,7 @@ $lblMouseTarget = New-Lbl '' 14 54 440 40 $FontSm $Muted
 $tpMp.Controls.Add($lblMouseTarget)
 $btnMouseSoft = New-Btn 'Abrir el software de mi mouse' 14 96 250 34 -Primary
 $tpMp.Controls.Add($btnMouseSoft)
-$tpMp.Controls.Add((New-Lbl 'El DPI y los Hz se guardan dentro del mouse y cada marca usa su propio sistema: solo su software los puede cambiar.' 272 94 190 56 $FontSm $Muted))
+$tpMp.Controls.Add((New-Lbl 'El DPI y los Hz viven dentro del mouse: solo el software de tu marca los cambia.' 272 94 190 48 $FontSm $Muted))
 
 $tpMp.Controls.Add((New-Lbl 'RESOLUCIÓN Y RELACIÓN DE ASPECTO' 14 150 400 20 $FontBold $Accent))
 $lblNative = New-Lbl '' 14 172 440 20 $FontBold $Text
@@ -3202,10 +3202,10 @@ function Update-MonLabels {
     foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Red', 'Green', 'Blue') { $script:MonRows[$k].Val.Text = "$($script:MonRows[$k].Bar.Value)%" }
     $script:MonRows['Gamma'].Val.Text = (Format-Inv '{0:0.00}' ($script:MonRows['Gamma'].Bar.Value / 100.0))
     foreach ($k in 'Brightness', 'Contrast', 'Sharpness', 'Gamma') {
-        $on = $script:MonRows[$k].Chk.Checked -and $script:MonRows[$k].Chk.Enabled
+        $on = $script:MonRows[$k].Chk.Checked -and $script:MonRows[$k].Chk.AutoCheck
         if ($on) { $script:MonRows[$k].Val.ForeColor = $Accent } else { $script:MonRows[$k].Val.ForeColor = $Muted }
     }
-    foreach ($k in 'Red', 'Green', 'Blue') { if ($chkRGB.Checked -and $chkRGB.Enabled) { $script:MonRows[$k].Val.ForeColor = $Accent } else { $script:MonRows[$k].Val.ForeColor = $Muted } }
+    foreach ($k in 'Red', 'Green', 'Blue') { if ($chkRGB.Checked -and $chkRGB.AutoCheck) { $script:MonRows[$k].Val.ForeColor = $Accent } else { $script:MonRows[$k].Val.ForeColor = $Muted } }
 }
 function Fill-ValueCombo($cb, $values, $names, $selected) {
     $cb.Items.Clear(); $cb.Tag = @($values)
@@ -3291,11 +3291,17 @@ function Update-MonSupportView {
     if ($s.Wmi) { $lblMonInfo.Text = 'Pantalla de laptop: la app controla el brillo (por Windows). Contraste, colores y modo no aplican.'; $lblMonInfo.ForeColor = $Text }
     elseif ($s.Ddc) { $lblMonInfo.Text = "✔ $name permite: $($have -join ', ')." + $(if ($not.Count) { "   ✖ No permite: $($not -join ', ')." } else { '' }); $lblMonInfo.ForeColor = $Good }
     else { $lblMonInfo.Text = "✖ $name no respondió por DDC/CI. Actívalo en el menú del monitor y pulsa 'Volver a leer'. Aclarar sombras y Hz sí funcionan."; $lblMonInfo.ForeColor = $Warn }
-    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $ok = [bool]$s.Pct[$k]; $script:MonRows[$k].Chk.Enabled = $ok; $script:MonRows[$k].Bar.Enabled = $ok }
+    # Lo que el monitor no permite se ve en gris limpio (no con el relieve de Windows) y explica por qué
+    function Set-MonAvail($chk, [bool]$ok) {
+        $chk.AutoCheck = $ok
+        if ($ok) { $chk.ForeColor = $Text; $tipMon.SetToolTip($chk, '') }
+        else { $chk.ForeColor = [System.Drawing.Color]::FromArgb(95, 100, 115); $tipMon.SetToolTip($chk, 'Tu monitor no permite cambiar esto por DDC/CI.') }
+    }
+    foreach ($k in 'Brightness', 'Contrast', 'Sharpness') { $ok = [bool]$s.Pct[$k]; Set-MonAvail $script:MonRows[$k].Chk $ok; $script:MonRows[$k].Bar.Enabled = $ok }
     $okRgb = [bool]($s.Pct['Red'] -and $s.Pct['Green'] -and $s.Pct['Blue'])
-    $chkRGB.Enabled = $okRgb; foreach ($k in 'Red', 'Green', 'Blue') { $script:MonRows[$k].Bar.Enabled = $okRgb }
-    $chkMode.Enabled = (@($s.Modes).Count -gt 0); $cbMode.Enabled = $chkMode.Enabled
-    $chkPreset.Enabled = (@($s.Presets).Count -gt 0); $cbPreset.Enabled = $chkPreset.Enabled
+    Set-MonAvail $chkRGB $okRgb; foreach ($k in 'Red', 'Green', 'Blue') { $script:MonRows[$k].Bar.Enabled = $okRgb }
+    Set-MonAvail $chkMode (@($s.Modes).Count -gt 0); $cbMode.Enabled = (@($s.Modes).Count -gt 0)
+    Set-MonAvail $chkPreset (@($s.Presets).Count -gt 0); $cbPreset.Enabled = (@($s.Presets).Count -gt 0)
     $ri = Get-RefreshInfo
     if ($ri) {
         $lblHz.Text = "$($ri.Hz) Hz  (máximo $($ri.Max) Hz)"
