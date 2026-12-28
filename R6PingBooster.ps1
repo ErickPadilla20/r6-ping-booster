@@ -22,6 +22,15 @@ Add-Type -AssemblyName System.Windows.Forms
 Add-Type -AssemblyName System.Drawing
 [System.Windows.Forms.Application]::EnableVisualStyles()
 
+# Solo una ventana de la app a la vez
+if (-not $TestMode) {
+    $script:AppMutex = New-Object System.Threading.Mutex($false, 'Local\R6PingBoosterApp')
+    if (-not $script:AppMutex.WaitOne(0)) {
+        [System.Windows.Forms.MessageBox]::Show('R6 Ping Booster ya está abierto.', 'R6 Ping Booster') | Out-Null
+        exit
+    }
+}
+
 # ---------- Archivos de la app ----------
 $AppDir     = Join-Path $env:LOCALAPPDATA 'R6PingBooster'
 New-Item -ItemType Directory -Path $AppDir -Force | Out-Null
@@ -1945,7 +1954,7 @@ function Get-AppSettings {
 function Save-AppSettings($obj) { try { $obj | ConvertTo-Json | Set-Content -Path $SettingsFile -Encoding UTF8 } catch {} }
 
 # ---- Buscar actualizaciones en GitHub ----
-$AppVersion = '1.10.4'
+$AppVersion = '1.11.0'
 $RepoUrl = 'https://github.com/ErickPadilla20/r6-ping-booster'
 function Get-LatestVersion {
     try {
@@ -1977,8 +1986,15 @@ function New-Btn($caption, $x, $y, $w = 210, $h = 38, [switch]$Primary) {
     $b.Size = New-Object System.Drawing.Size($w, $h)
     $b.FlatStyle = 'Flat'; $b.FlatAppearance.BorderSize = 0; $b.Font = $FontBold
     $b.Cursor = [System.Windows.Forms.Cursors]::Hand
-    if ($Primary) { $b.BackColor = $Accent; $b.ForeColor = [System.Drawing.Color]::Black }
-    else { $b.BackColor = $Panel2; $b.ForeColor = $Text }
+    if ($Primary) {
+        $b.BackColor = $Accent; $b.ForeColor = [System.Drawing.Color]::Black
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(255, 186, 74)
+        $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(214, 140, 20)
+    } else {
+        $b.BackColor = $Panel2; $b.ForeColor = $Text
+        $b.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(66, 72, 88)
+        $b.FlatAppearance.MouseDownBackColor = [System.Drawing.Color]::FromArgb(84, 91, 110)
+    }
     return $b
 }
 function New-Page($title) {
@@ -2017,11 +2033,11 @@ function Update-Status {
 }
 
 $script:tabs = New-Object System.Windows.Forms.TabControl
-$tabs.Location = New-Object System.Drawing.Point(12, 72)
-$tabs.Size = New-Object System.Drawing.Size(950, 450)
+$tabs.Location = New-Object System.Drawing.Point(10, 112)
+$tabs.Size = New-Object System.Drawing.Size(954, 424)
 $tabs.DrawMode = 'OwnerDrawFixed'
 $tabs.SizeMode = 'Fixed'
-$tabs.ItemSize = New-Object System.Drawing.Size(116, 34)
+$tabs.ItemSize = New-Object System.Drawing.Size(0, 1)
 $tabs.Add_DrawItem({
     param($s, $e)
     $sel = ($e.Index -eq $s.SelectedIndex)
@@ -2036,11 +2052,18 @@ $tabs.Add_DrawItem({
 $form.Controls.Add($tabs)
 
 # ---------- Registro ----------
-$form.Controls.Add((New-Lbl 'Registro de actividad' 14 528 300 20 $FontBold $Muted))
+$form.Controls.Add((New-Lbl 'Registro de actividad' 14 542 300 20 $FontBold $Muted))
+$btnLogClear = New-Btn 'Limpiar' 806 539 74 22
+$btnLogClear.Font = $FontSm
+$btnLogFolder = New-Btn 'Abrir carpeta' 884 539 80 22
+$btnLogFolder.Font = $FontSm
+$form.Controls.AddRange(@($btnLogClear, $btnLogFolder))
+$btnLogClear.Add_Click({ $script:LogBox.Clear() })
+$btnLogFolder.Add_Click({ Start-Process explorer.exe $AppDir })
 $script:LogBox = New-Object System.Windows.Forms.TextBox
 $LogBox.Multiline = $true; $LogBox.ReadOnly = $true; $LogBox.ScrollBars = 'Vertical'
-$LogBox.Location = New-Object System.Drawing.Point(12, 550)
-$LogBox.Size = New-Object System.Drawing.Size(950, 135)
+$LogBox.Location = New-Object System.Drawing.Point(12, 564)
+$LogBox.Size = New-Object System.Drawing.Size(952, 124)
 $LogBox.BackColor = [System.Drawing.Color]::FromArgb(16, 17, 22)
 $LogBox.ForeColor = $Muted; $LogBox.BorderStyle = 'FixedSingle'
 $LogBox.Font = New-Object System.Drawing.Font('Consolas', 9)
@@ -2642,7 +2665,7 @@ $lblMouseTarget = New-Lbl '' 14 54 440 40 $FontSm $Muted
 $tpMp.Controls.Add($lblMouseTarget)
 $btnMouseSoft = New-Btn 'Abrir el software de mi mouse' 14 96 250 34 -Primary
 $tpMp.Controls.Add($btnMouseSoft)
-$tpMp.Controls.Add((New-Lbl 'El DPI y los Hz se guardan dentro del mouse y cada marca usa su propio sistema: solo su software los puede cambiar.' 272 96 190 44 $FontSm $Muted))
+$tpMp.Controls.Add((New-Lbl 'El DPI y los Hz se guardan dentro del mouse y cada marca usa su propio sistema: solo su software los puede cambiar.' 272 94 190 56 $FontSm $Muted))
 
 $tpMp.Controls.Add((New-Lbl 'RESOLUCIÓN Y RELACIÓN DE ASPECTO' 14 150 400 20 $FontBold $Accent))
 $lblNative = New-Lbl '' 14 172 440 20 $FontBold $Text
@@ -3580,6 +3603,7 @@ function Restore-AppSettings {
     if ($st.Dpi) { $txtDpi.Text = [string]$st.Dpi }
     if ($null -ne $st.Adapt) { $chkAdapt.Checked = [bool]$st.Adapt }
     if ($null -ne $st.Pro -and $st.Pro -ge 0 -and $st.Pro -lt $lbPros.Items.Count) { $lbPros.SelectedIndex = [int]$st.Pro }
+    if (-not $TestMode -and $null -ne $st.Tab -and $st.Tab -ge 0 -and $st.Tab -lt $tabs.TabPages.Count) { $tabs.SelectedIndex = [int]$st.Tab }
 }
 function Start-App {
     Log "R6 Ping Booster v$AppVersion listo. Empieza por la pestaña 1 (Diagnóstico) o pulsa JUGAR R6."
@@ -3598,8 +3622,88 @@ function Start-App {
 $form.Add_Shown({ Start-App })
 $form.Add_FormClosing({
     $timer.Stop()
-    Save-AppSettings ([pscustomobject]@{ Pro = $lbPros.SelectedIndex; Dpi = $txtDpi.Text; Adapt = $chkAdapt.Checked; Profile = $cbProfile.SelectedIndex })
+    Save-AppSettings ([pscustomobject]@{ Pro = $lbPros.SelectedIndex; Dpi = $txtDpi.Text; Adapt = $chkAdapt.Checked; Profile = $cbProfile.SelectedIndex; Tab = $tabs.SelectedIndex })
 })
+
+# ---------- Barra de navegación (reemplaza los encabezados de pestañas, que Windows pinta en blanco) ----------
+$navBar = New-Object System.Windows.Forms.Panel
+$navBar.Location = New-Object System.Drawing.Point(10, 74); $navBar.Size = New-Object System.Drawing.Size(954, 36)
+$navBar.BackColor = $Bg
+$form.Controls.Add($navBar)
+$script:NavBtns = @()
+$navW = [int][math]::Floor((954 - 7 * 4) / 8)
+for ($i = 0; $i -lt $tabs.TabPages.Count; $i++) {
+    $nb = New-Btn $tabs.TabPages[$i].Text ($i * ($navW + 4)) 0 $navW 34
+    $nb.Tag = $i
+    $nb.Add_Click({ $tabs.SelectedIndex = [int]$this.Tag })
+    $navBar.Controls.Add($nb)
+    $script:NavBtns += $nb
+}
+$navTip = New-Object System.Windows.Forms.ToolTip
+for ($i = 0; $i -lt $script:NavBtns.Count; $i++) { $navTip.SetToolTip($script:NavBtns[$i], "Ctrl+$($i + 1)") }
+function Update-Nav {
+    foreach ($nb in $script:NavBtns) {
+        if ([int]$nb.Tag -eq $tabs.SelectedIndex) {
+            $nb.BackColor = $Accent; $nb.ForeColor = [System.Drawing.Color]::Black
+            $nb.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(255, 186, 74)
+        } else {
+            $nb.BackColor = $Panel2; $nb.ForeColor = $Text
+            $nb.FlatAppearance.MouseOverBackColor = [System.Drawing.Color]::FromArgb(66, 72, 88)
+        }
+    }
+}
+$tabs.Add_SelectedIndexChanged({ Update-Nav })
+# Recorta el control de pestañas para que solo se vea el contenido (sin bordes blancos)
+$tabs.Add_SizeChanged({ try { $tabs.Region = New-Object System.Drawing.Region($tabs.DisplayRectangle) } catch {} })
+$tabs.Add_HandleCreated({ try { $tabs.Region = New-Object System.Drawing.Region($tabs.DisplayRectangle) } catch {} })
+Update-Nav
+
+# Atajos: Ctrl+1 ... Ctrl+8 para cambiar de sección
+$form.KeyPreview = $true
+$form.Add_KeyDown({
+    param($s, $e)
+    if ($e.Control -and $e.KeyCode -ge [System.Windows.Forms.Keys]::D1 -and $e.KeyCode -le [System.Windows.Forms.Keys]::D8) {
+        $ix = [int]$e.KeyCode - [int][System.Windows.Forms.Keys]::D1
+        if ($ix -lt $tabs.TabPages.Count) { $tabs.SelectedIndex = $ix; $e.Handled = $true; $e.SuppressKeyPress = $true }
+    }
+})
+
+# Tablas oscuras (Windows pinta los encabezados en blanco)
+function Set-DarkListViews($root) {
+    foreach ($c in $root.Controls) {
+        if ($c -is [System.Windows.Forms.ListView]) {
+            $c.OwnerDraw = $true
+            $c.Add_DrawColumnHeader({
+                param($s, $e)
+                $br = New-Object System.Drawing.SolidBrush $Panel2
+                $e.Graphics.FillRectangle($br, $e.Bounds); $br.Dispose()
+                $r = New-Object System.Drawing.Rectangle(($e.Bounds.X + 6), $e.Bounds.Y, ($e.Bounds.Width - 8), $e.Bounds.Height)
+                $flags = [System.Windows.Forms.TextFormatFlags]::VerticalCenter -bor [System.Windows.Forms.TextFormatFlags]::Left -bor [System.Windows.Forms.TextFormatFlags]::EndEllipsis
+                [System.Windows.Forms.TextRenderer]::DrawText($e.Graphics, $e.Header.Text, $FontBold, $r, $Muted, $flags)
+                $pen = New-Object System.Drawing.Pen $Bg
+                $e.Graphics.DrawLine($pen, ($e.Bounds.Right - 1), ($e.Bounds.Y + 4), ($e.Bounds.Right - 1), ($e.Bounds.Bottom - 4)); $pen.Dispose()
+            })
+            $c.Add_DrawItem({ param($s, $e) $e.DrawDefault = $true })
+            $c.Add_DrawSubItem({ param($s, $e) $e.DrawDefault = $true })
+            if ($c.Columns.Count -gt 0) { $c.Columns[$c.Columns.Count - 1].Width = -2 }
+        }
+        if ($c.HasChildren) { Set-DarkListViews $c }
+    }
+}
+Set-DarkListViews $form
+
+# Ícono propio de la app
+try {
+    $ib = New-Object System.Drawing.Bitmap(64, 64)
+    $ig = [System.Drawing.Graphics]::FromImage($ib)
+    $ig.SmoothingMode = 'AntiAlias'; $ig.TextRenderingHint = 'AntiAliasGridFit'
+    $ig.FillEllipse((New-Object System.Drawing.SolidBrush $Accent), 2, 2, 60, 60)
+    $ig.DrawEllipse((New-Object System.Drawing.Pen($Bg, 3)), 8, 8, 48, 48)
+    $sf = New-Object System.Drawing.StringFormat; $sf.Alignment = 'Center'; $sf.LineAlignment = 'Center'
+    $ig.DrawString('R6', (New-Object System.Drawing.Font('Segoe UI', 20, [System.Drawing.FontStyle]::Bold)), (New-Object System.Drawing.SolidBrush $Bg), (New-Object System.Drawing.RectangleF(0, 1, 64, 64)), $sf)
+    $ig.Dispose()
+    $form.Icon = [System.Drawing.Icon]::FromHandle($ib.GetHicon())
+} catch {}
 
 # Listas desplegables oscuras (Windows las pinta blancas aunque se les cambie el color)
 function Set-DarkCombos($root) {
@@ -3633,7 +3737,6 @@ $form.ResumeLayout($false)
 $script:DpiScale = 1.0
 try { $g = $form.CreateGraphics(); $script:DpiScale = $g.DpiX / 96.0; $g.Dispose() } catch {}
 if ($script:DpiScale -gt 1.01) {
-    $tabs.ItemSize = New-Object System.Drawing.Size([int](116 * $script:DpiScale), [int](34 * $script:DpiScale))
     $wa = [System.Windows.Forms.Screen]::PrimaryScreen.WorkingArea
     if ($form.Height -gt $wa.Height -or $form.Width -gt $wa.Width) {
         $form.AutoScroll = $true
